@@ -1,0 +1,42 @@
+name: Bench suite
+
+# Keeps `make bench` and the comparison servers working. The numbers of this run
+# mean nothing.
+on:
+  pull_request:
+    paths:
+      - bench/**
+      - scripts/**
+      - crates/loadgen/**
+      - Makefile
+      - Dockerfile
+      - .github/workflows/bench-suite.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: bench/comparators/pebble/go.mod
+          cache-dependency-path: bench/comparators/pebble/go.sum
+      - run: make test-comparators
+      - run: rustup toolchain install
+      - name: Run every scenario on a tiny dataset
+        run: |
+          make bench QUICK=1 KEYS=10000 REDIS_MEMORY=1G LADDER=256M,128M \
+            WARMUP=1 DURATION=2 MAX_DURATION=2 SOAK_DURATION=4 RAMP_STEPS=2 M6_KEYS=200
+      - name: Show the summary and fail on a dead server
+        run: |
+          run=$(ls -d bench/results/raw/*/*/ | tail -n 1)
+          cat "$run/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          ! grep -q '"died": "' "$run/runs.jsonl"

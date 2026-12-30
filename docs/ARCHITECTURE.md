@@ -113,7 +113,7 @@ Those from the engine come from `Engine::stats`, so the engine needs no metrics 
 ```
 loadgen load [--addr --keys --value-size --connections --rate --seed --out]
 loadgen run  --scenario a|b|c|absent [--distribution zipfian|uniform --duration --warmup
-             --ramp-step --ramp-every, and the options of load]
+             --ramp-step --ramp-every --sample-secs, and the options of load]
 ```
 
 - `--rate 0` (default) is closed loop, for maximum throughput. With a rate, latency counts from when each request was due, and requests do not wait for earlier replies.
@@ -127,18 +127,22 @@ loadgen run  --scenario a|b|c|absent [--distribution zipfian|uniform --duration 
 bench/results/
   stage-<n>-<cloud|local>.md                    one summary per stage: before and after
   raw/<cloud|local>/<utc>-<git sha>/
-    env.json                                    versions, kernel, CPU, governor, disk model
-    settings.json                               parameters, CPU pinning, server configuration
+    env.json                                    versions, image digests, kernel, CPU, governor, disk model
+    settings.json                               parameters and CPU pinning
+    conf/<db>-<limit>-bloom<bits>/              configuration and command of each server
+    runs.jsonl                                  one line per measurement, deaths included
     <db>-<scenario>-run<k>.json                 loadgen report
     <db>-<scenario>-run<k>.resources.json       anon, file, peak, cpu_usec, bytes written
     summary.md  *.svg                           medians and charts
 ```
 
-`<scenario>` is `load`, `load-1-connection` (for M6), `<a|b|c>-<distribution>` at the target rate, or the same with `-max` in closed loop.
+`<scenario>` is `load`, `load-1-connection` (for M6), `<a|b|c>-<distribution>`, `absent-uniform`, `absent-nobloom` (dataset written with the filter off), each also with `-max` for closed loop, `ladder-<limit>`, `ramp`, `soak` or `memtier`.
 
-`make bench` ([`scripts/bench.py`](../scripts/bench.py)) runs the server in a `systemd` scope with a memory limit and reads its cgroup; server and generator are pinned to separate cores. On the local machine it refuses to run without the cgroup or the `performance` governor. Settings are variables: `KEYS`, `RATE`, `RUNS`, `DURATION`, `WARMUP`, `MEMORY_MAX`, `FSYNC`, `SERVER_CPUS`, `LOAD_CPUS`, `QUICK=1`.
+`make bench` ([`scripts/bench.py`](../scripts/bench.py)) runs estrato, Redis with AOF, Kvrocks and a [RESP server over Pebble](../bench/comparators/pebble) one after another, each in a Docker container on the host network with the same CPUs, the same memory limit, no swap and the same `fsync` policy; the generator is pinned to other cores. The data directory is flushed and dropped from the page cache before every start. Redis keeps the dataset in RAM, so it has a limit of its own and no memory ladder. A server that dies is recorded as a result and the run goes on. The configuration of each server is in [`databases.py`](../scripts/benchlib/databases.py): memtable and block cache follow the proportions of estrato's defaults at each limit, and no database compresses.
 
-On pull requests CI builds the base and the head, runs both on the same runner (`make perf-gate`) and fails when the median CPU per operation grows more than 20%.
+On the local machine it refuses to run without cgroup v2 or the `performance` governor, or with the data in RAM. Settings are variables: `DBS`, `SCENARIOS`, `KEYS`, `RATE`, `RUNS`, `DURATION`, `WARMUP`, `MEMORY`, `REDIS_MEMORY`, `LADDER`, `SOAK_DURATION`, `FSYNC`, `SERVER_CPUS`, `LOAD_CPUS`, `BENCH_DATA`, `QUICK=1`. The full run takes more than a day, most of it in the four soaks; `make charts DIR=<run>` redraws a partial one.
+
+On pull requests CI builds the base and the head, runs both as plain processes on the same runner (`make perf-gate`) and fails when the median CPU per operation grows more than 20%. A short `make bench` also runs when the suite changes.
 
 Cloud numbers are provisional and never share a graph with local ones. `make bench` records the machine, disk model included, with every run.
 

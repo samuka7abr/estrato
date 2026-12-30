@@ -29,3 +29,8 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | `make bench` limits the server with a `systemd` user scope | Docker | No root and no image, and the same cgroup files |
 | 2026-12-30 | The CI gate compares base and head in the same job, with `fsync = "interval"` | A stored baseline; `always` | Runners differ between jobs, and the disk would set the size of each group commit |
 | 2026-12-30 | Fixed target of 20,000 ops/s, plus closed-loop runs for maximum throughput | Only one of them | CPU and latency compare at the same rate; throughput needs saturation |
+| 2026-12-30 | The comparison runs every database, estrato included, in a Docker container; this replaces the `systemd` scope | Plain processes in scopes | Redis and Kvrocks come as official images, and all four must be limited the same way |
+| 2026-12-30 | Pebble is compared through our own thin server, which commits a pipeline as one batch and follows estrato's read-your-writes rule | An existing Redis-compatible server over Pebble | The same protocol behaviour, so the difference left is the engine and the runtime |
+| 2026-12-30 | Kvrocks keeps its 8 workers | One per core, or one per connection | Two workers made a group commit of two; 64 wrote about 20% more but cost more CPU per operation |
+| 2026-12-30 | The page cache is dropped file by file (`posix_fadvise`) before each start | `drop_caches` | Needs no root; `drop_caches` is also used when allowed |
+| 2026-12-30 | The ramp is one fixed-rate run per step and ends at saturation | One run whose rate grows | A saturated server would pile up a backlog that the next steps cannot drain |

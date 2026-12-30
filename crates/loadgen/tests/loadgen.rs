@@ -188,6 +188,19 @@ fn a_ramp_raises_the_rate() {
     assert_eq!(number_at(&report, "/operations"), 1000 + 2000 + 3000);
 }
 
+#[test]
+fn wide_samples_add_up_the_seconds() {
+    let (addr, _server) = start(false);
+    let report = loadgen(
+        addr,
+        "run --scenario c --keys 100 --connections 4 --rate 1000 --duration 3 --sample-secs 2",
+    );
+
+    assert_eq!(number_at(&report, "/timeline/0/operations"), 2000);
+    assert_eq!(number_at(&report, "/timeline/1/second"), 2);
+    assert_eq!(number_at(&report, "/timeline/1/operations"), 1000);
+}
+
 /// A generator that waits for each reply would record one slow request per
 /// connection. One that keeps the schedule records every request that was due
 /// while the server was stopped (coordinated omission).

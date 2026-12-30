@@ -1,0 +1,160 @@
+"""The four servers of the comparison: image, configuration and command line.
+
+Every setting that departs from the factory default is here, and each run saves
+the file it used next to its results."""
+
+import json
+import re
+from pathlib import Path
+
+from .servers import docker
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+MIB = 2**20
+
+
+def parse_size(text):
+    """`256M` or `1G` in bytes."""
+    match = re.fullmatch(r"(\d+)([KMG]?)", text.strip(), re.IGNORECASE)
+    if not match:
+        raise ValueError(f"not a size: {text!r}")
+    return int(match.group(1)) * 1024 ** " KMG".index(match.group(2).upper() or " ")
+
+
+def budget(limit):
+    """Memtable and block cache, in MiB, for a memory limit: the proportions of
+    estrato's defaults at 256 MiB, applied to the three disk databases."""
+    mib = limit // MIB
+    return max(4, min(mib // 8, 256)), max(8, min(mib // 4, 1024))
+
+
+class Database:
+    """`files` and `argv` describe one start of the server inside its container,
+    where the data is in /data and the configuration in /conf."""
+
+    name = ""
+    image = ""
+    # Keeps the whole dataset in RAM: no memory ladder, and a limit of its own.
+    in_memory = False
+    # The bloom filter can be turned off.
+    bloom_switch = True
+
+    def prepare(self):
+        docker("pull", "-q", self.image)
+
+    def describe(self):
+        digests = docker("image", "inspect", "-f", "{{json .RepoDigests}}", self.image, check=False)
+        return {"image": self.image, "digests": json.loads(digests or "[]")}
+
+
+class Estrato(Database):
+    name = "estrato"
+    image = "estrato-bench:local"
+
+    def __init__(self, config):
+        self.config = Path(config)
+
+    def prepare(self):
+        docker("build", "-q", "-t", self.image, ROOT)
+
+    def files(self, port, fsync, limit, bloom_bits, cpus, metrics_port):
+        memtable, cache = budget(limit)
+        text = self.config.read_text()
+        for key, value in {
+            "listen": f'"127.0.0.1:{port}"',
+            "metrics_listen": f'"127.0.0.1:{metrics_port}"',
+            "data_dir": '"/data"',
+            "fsync": f'"{fsync}"',
+            "memtable_mb": memtable,
+            "block_cache_mb": cache,
+            "bloom_bits_per_key": bloom_bits,
+        }.items():
+            text, found = re.subn(rf"(?m)^{key}\s*=.*$", lambda _: f"{key} = {value}", text)
+            if not found:
+                text += f"\n{key} = {value}\n"
+        return {"estrato.toml": text}
+
+    def argv(self, port, fsync, limit, bloom_bits, cpus):
+        return ["estrato-server", "--config", "/conf/estrato.toml"]
+
+
+class Redis(Database):
+    name = "redis"
+    image = "redis:8.4"
+    in_memory = True
+    bloom_switch = False
+
+    def files(self, port, fsync, limit, bloom_bits, cpus, metrics_port):
+        return {"redis.conf": "\n".join([
+            f"port {port}",
+            "bind 127.0.0.1",
+            "dir /data",
+            "appendonly yes",
+            # `everysec` is the closest Redis has to `interval` (100 ms).
+            f"appendfsync {'always' if fsync == 'always' else 'everysec'}",
+            # No RDB snapshots: the AOF is the durability being compared.
+            'save ""',
+        ]) + "\n"}
+
+    def argv(self, port, fsync, limit, bloom_bits, cpus):
+        return ["redis-server", "/conf/redis.conf"]
+
+
+class Kvrocks(Database):
+    name = "kvrocks"
+    image = "apache/kvrocks:2.14.0"
+    # RocksDB's filter is fixed at 10 bits per key in Kvrocks.
+    bloom_switch = False
+
+    def files(self, port, fsync, limit, bloom_bits, cpus, metrics_port):
+        memtable, cache = budget(limit)
+        return {"kvrocks.conf": "\n".join([
+            f"port {port}",
+            "bind 127.0.0.1",
+            "dir /data",
+            "pidfile /data/kvrocks.pid",
+            "log-dir stdout",
+            # The factory default, which also bounds a group commit of `always`.
+            "workers 8",
+            f"rocksdb.write_options.sync {'yes' if fsync == 'always' else 'no'}",
+            f"rocksdb.write_buffer_size {memtable}",
+            "rocksdb.max_write_buffer_number 2",
+            f"rocksdb.block_cache_size {cache}",
+            "rocksdb.cache_index_and_filter_blocks yes",
+            "rocksdb.block_size 4096",
+            "rocksdb.compression no",
+            # No replica: archived logs would only take disk space.
+            "rocksdb.wal_ttl_seconds 0",
+            "rocksdb.wal_size_limit_mb 0",
+        ]) + "\n"}
+
+    def argv(self, port, fsync, limit, bloom_bits, cpus):
+        return ["kvrocks", "-c", "/conf/kvrocks.conf"]
+
+
+class Pebble(Database):
+    name = "pebble"
+    image = "estrato-pebble-bench:local"
+
+    def prepare(self):
+        docker("build", "-q", "-t", self.image, ROOT / "bench/comparators/pebble")
+
+    def _flags(self, port, fsync, limit, bloom_bits):
+        memtable, cache = budget(limit)
+        return [f"-addr=127.0.0.1:{port}", "-dir=/data", f"-fsync={fsync}",
+                f"-memtable-mb={memtable}", f"-cache-mb={cache}", "-block-kb=4",
+                f"-bloom-bits={bloom_bits}"]
+
+    def files(self, port, fsync, limit, bloom_bits, cpus, metrics_port):
+        return {"flags.txt": "\n".join(self._flags(port, fsync, limit, bloom_bits)) + "\n"}
+
+    def argv(self, port, fsync, limit, bloom_bits, cpus):
+        # The garbage collector learns the limit of its container. The cache is
+        # outside the Go heap, so it is taken out first.
+        heap = max(32, (limit // MIB - budget(limit)[1]) * 8 // 10)
+        return ["/usr/bin/env", f"GOMEMLIMIT={heap}MiB", "pebble-resp",
+                *self._flags(port, fsync, limit, bloom_bits)]
+
+
+def all_databases(config):
+    return {db.name: db for db in (Estrato(config), Redis(), Kvrocks(), Pebble())}
