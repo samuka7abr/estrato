@@ -18,11 +18,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::{Parser, ValueEnum};
+use estrato_engine::Engine;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::check::Model;
 use crate::tables::Tables;
-use crate::target::{Setup, Target, Victim};
+use crate::target::{Setup, Target, Victim, newest_log};
 use crate::workload::Workload;
 
 /// Kills a writer with `kill -9` over and over and checks that every
@@ -68,6 +69,9 @@ struct Args {
     /// Set by the parent on the process it is going to kill.
     #[arg(long, hide = true)]
     writer_cycle: Option<u32>,
+    /// Set by the parent on the recovery it is going to interrupt.
+    #[arg(long, hide = true)]
+    recover_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, ValueEnum)]
@@ -114,6 +118,13 @@ fn main() -> anyhow::Result<()> {
             setup.writers,
         );
     }
+    if args.recover_only {
+        let _engine = Engine::open(&setup.dir, setup.options())?;
+        println!("open");
+        loop {
+            thread::park();
+        }
+    }
     let target = match args.target {
         TargetKind::Engine => Target::Engine,
         TargetKind::Server => Target::Server(match args.server_bin {
@@ -143,6 +154,7 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
     let mut model = Model::default();
     let mut tables = Tables::default();
     let (mut acked, mut applied_in_flight, mut cut_logs) = (0_u64, 0_u64, 0_u64);
+    let mut interrupted = 0_u64;
     for cycle in 0..cycles {
         let victim = target.start(setup, cycle)?;
         let counts = kill_at_random(victim, &mut rng, setup.writers, max_acks)
@@ -154,7 +166,16 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
             }
             acked += u64::from(count);
         }
-        let cut = target
+        let log = newest_log(&target.data_dir(setup))?;
+        // One restart in four crashes too, before the store is read.
+        if rng.random_ratio(1, 4) {
+            let after = Duration::from_micros(rng.random_range(0..8_000));
+            let cut_short = target
+                .interrupt_recovery(setup, after)
+                .with_context(|| format!("cycle {cycle}, seed {}", setup.workload.seed))?;
+            interrupted += u64::from(cut_short);
+        }
+        target
             .read_back(setup, |get| {
                 for (writer, &count) in (0..).zip(&counts) {
                     let in_flight = setup.workload.batch(cycle, writer, count);
@@ -170,7 +191,11 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
                     setup.workload.seed
                 )
             })?;
-        cut_logs += u64::from(cut);
+        if let Some(log) = log {
+            // Gone if it was flushed, and then nothing in it was cut.
+            let shorter = std::fs::metadata(&log.path).is_ok_and(|now| now.len() < log.len);
+            cut_logs += u64::from(shorter);
+        }
         tables.observe(&target.data_dir(setup))?;
         if (cycle + 1) % 50 == 0 {
             println!("{}/{cycles} cycles", cycle + 1);
@@ -180,6 +205,7 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
         "ok: {cycles} kills, {acked} acknowledged batches all present, \
          {applied_in_flight} batches in flight at a kill found applied, \
          {cut_logs} records cut in half discarded by recovery, \
+         {interrupted} recoveries killed before they finished, \
          {} tables written and {} replaced by compaction, {:.1?}",
         tables.written,
         tables.replaced,
