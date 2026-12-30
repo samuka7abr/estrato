@@ -21,6 +21,7 @@ use bytes::Bytes;
 
 use crate::log_sync::{LogSync, Syncer};
 use crate::manifest::Manifest;
+use crate::sstable::TableOptions;
 use crate::tree::{self, Tree, log_path, numbered};
 use crate::wal::{self, Position, Wal};
 use crate::{Entry, Error, FsyncPolicy, Memtable, Op, Options, Result, Stats, WriteBatch};
@@ -78,7 +79,8 @@ impl Engine {
             Some(manifest) => manifest,
             None => first_manifest(dir)?,
         };
-        let tables = tree::open_tables(dir, &manifest)?;
+        let table_options = TableOptions::from(&options);
+        let tables = tree::open_tables(dir, &manifest, &table_options)?;
         tree::delete_leftovers(dir, &manifest)?;
 
         let logs = numbered(dir, "wal")?;
@@ -103,7 +105,7 @@ impl Engine {
         let log = Arc::new(LogSync::new(wal.sync_handle()?));
         let tree = Arc::new(Tree::new(
             dir.to_owned(),
-            options.block_bytes,
+            table_options,
             tables,
             next_file,
             Arc::clone(&log),
@@ -226,7 +228,7 @@ impl Engine {
     pub fn stats(&self) -> Stats {
         let tree = &self.tree;
         let state = tree.state();
-        Stats {
+        let mut stats = Stats {
             memtable_active_bytes: state.active.approximate_bytes() as u64,
             memtable_frozen_bytes: state
                 .frozen
@@ -242,7 +244,9 @@ impl Engine {
             flush_nanos_total: tree.flush_nanos.load(Ordering::Relaxed),
             write_stall_nanos_total: self.stall_nanos.load(Ordering::Relaxed),
             ..Stats::default()
-        }
+        };
+        tree.table_options.cache.fill(&mut stats);
+        stats
     }
 
     fn writer(&self) -> Result<MutexGuard<'_, Writer>> {

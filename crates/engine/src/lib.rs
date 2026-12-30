@@ -16,6 +16,7 @@
 //! which only a sparse index stays in memory.
 
 mod batch;
+mod cache;
 mod db;
 mod error;
 mod log_sync;
@@ -28,6 +29,7 @@ mod tree;
 pub mod wal;
 
 pub use batch::{Op, WriteBatch};
+pub use cache::BlockCache;
 pub use db::Engine;
 pub use error::{Error, Result};
 pub use memtable::{Entry, Memtable};
