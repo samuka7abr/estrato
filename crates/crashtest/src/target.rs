@@ -117,16 +117,21 @@ impl Target {
         Ok(Victim { child, acks })
     }
 
-    /// Opens the store as it was left and hands out a reader.
+    /// Opens the store as it was left and hands out a reader. Returns whether
+    /// recovery shortened a log, which means the kill cut a record in half;
+    /// only seen with the engine target.
     pub fn read_back(
         &self,
         setup: &Setup,
         check: impl FnOnce(&mut dyn FnMut(&[u8]) -> anyhow::Result<Option<Bytes>>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         match self {
             Target::Engine => {
+                let left = log_bytes(&setup.dir)?;
                 let engine = Engine::open(&setup.dir, setup.options()).context("recovery")?;
-                check(&mut |key| Ok(engine.get(key)?))
+                let cut = log_bytes(&setup.dir)? < left;
+                check(&mut |key| Ok(engine.get(key)?))?;
+                Ok(cut)
             }
             Target::Server(binary) => {
                 let (child, addr) = start_server(binary, setup)?;
@@ -136,10 +141,26 @@ impl Target {
                     acks: channel().1,
                 };
                 let mut client = Client::connect(addr)?;
-                check(&mut |key| client.get(key))
+                check(&mut |key| client.get(key))?;
+                Ok(false)
             }
         }
     }
+}
+
+/// Total size of the write-ahead logs in `dir`.
+fn log_bytes(dir: &Path) -> std::io::Result<u64> {
+    if !dir.try_exists()? {
+        return Ok(0);
+    }
+    let mut bytes = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|name| name == "wal") {
+            bytes += entry.metadata()?.len();
+        }
+    }
+    Ok(bytes)
 }
 
 fn start_writer(setup: &Setup, cycle: u32, journal: Sender<Ack>) -> anyhow::Result<Child> {
