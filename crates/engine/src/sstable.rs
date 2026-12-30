@@ -74,8 +74,9 @@ struct Index {
     blocks: Vec<Block>,
 }
 
+/// Where a data block is in its table.
 #[derive(Debug, Clone, Copy)]
-struct Block {
+pub(crate) struct Block {
     offset: u64,
     /// With its checksum.
     len: u32,
@@ -179,20 +180,35 @@ impl Table {
     /// What this table knows about `key`. `None` means nothing: look further
     /// down.
     pub fn get(&self, key: &[u8]) -> Result<Option<Entry>> {
-        if key < self.smallest() {
-            return Ok(None);
-        }
-        let Some(position) = self.index.find(key) else {
+        let Some(block) = self.candidate(key) else {
             return Ok(None);
         };
+        let payload = match self.cached(block) {
+            Some(payload) => payload,
+            None => self.load(block)?,
+        };
+        self.search(&payload, key)
+    }
+
+    /// The only block that can hold `key`, or `None` if the key range, the
+    /// index or the filter rules the table out. Reads nothing from disk.
+    pub(crate) fn candidate(&self, key: &[u8]) -> Option<Block> {
+        if key < self.smallest() {
+            return None;
+        }
+        let position = self.index.find(key)?;
         if let Some(filter) = &self.filter
             && !filter.may_contain(position, key)
         {
             self.cache.bloom_negative();
-            return Ok(None);
+            return None;
         }
-        let block = self.cached_block(self.index.blocks[position])?;
-        let mut input = &block[..];
+        Some(self.index.blocks[position])
+    }
+
+    /// What the block that [`Table::candidate`] chose says about `key`.
+    pub(crate) fn search(&self, payload: &[u8], key: &[u8]) -> Result<Option<Entry>> {
+        let mut input = payload;
         while !input.is_empty() {
             let (found, value) =
                 next_entry(&mut input).ok_or_else(|| corrupted(&self.path, "bad entry"))?;
@@ -214,22 +230,35 @@ impl Table {
         Ok(None)
     }
 
-    /// The entries of a block, from the cache or from the file.
-    fn cached_block(&self, block: Block) -> Result<Bytes> {
-        let id = (self.id, block.offset);
-        if let Some(payload) = self.cache.get(id) {
-            return Ok(payload);
+    /// The entries of a block, if the cache holds them.
+    pub(crate) fn cached(&self, block: Block) -> Option<Bytes> {
+        self.cache.get((self.id, block.offset))
+    }
+
+    /// The entries of a block, if the page cache holds all of it: the read
+    /// never waits for the disk. `None` means that [`Table::load`] has to.
+    pub(crate) fn resident(&self, block: Block) -> Result<Option<Bytes>> {
+        let mut bytes = vec![0; block.len as usize];
+        if !read_resident(&self.file, &mut bytes, block.offset) {
+            return Ok(None);
         }
+        let payload = self.verified(bytes)?;
+        self.cache.insert((self.id, block.offset), payload.clone());
+        Ok(Some(payload))
+    }
+
+    /// The entries of a block, from the file into the cache.
+    pub(crate) fn load(&self, block: Block) -> Result<Bytes> {
         let payload = self.read_payload(block)?;
-        self.cache.insert(id, payload.clone());
+        self.cache.insert((self.id, block.offset), payload.clone());
         Ok(payload)
     }
 
     /// The entries of a block from the file, after its checksum is verified.
     fn read_payload(&self, block: Block) -> Result<Bytes> {
-        let mut bytes = self.read_block(block)?;
-        bytes.truncate(bytes.len() - CRC_LEN);
-        Ok(bytes.into())
+        let mut bytes = vec![0; block.len as usize];
+        self.file.read_exact_at(&mut bytes, block.offset)?;
+        self.verified(bytes)
     }
 
     /// Every entry in key order, tombstones included, for compaction. It reads
@@ -243,14 +272,13 @@ impl Table {
         }
     }
 
-    /// The block with its checksum, verified.
-    fn read_block(&self, block: Block) -> Result<Vec<u8>> {
-        let mut bytes = vec![0; block.len as usize];
-        self.file.read_exact_at(&mut bytes, block.offset)?;
+    /// The payload of a block read with its checksum, once that is verified.
+    fn verified(&self, mut bytes: Vec<u8>) -> Result<Bytes> {
         if checked(&bytes).is_none() {
             return Err(corrupted(&self.path, "block with a bad checksum"));
         }
-        Ok(bytes)
+        bytes.truncate(bytes.len() - CRC_LEN);
+        Ok(bytes.into())
     }
 
     pub fn smallest(&self) -> &[u8] {
@@ -450,6 +478,23 @@ impl TableWriter {
             entries: self.entries,
         })
     }
+}
+
+/// Fills `bytes` from `offset` with what is already in memory. False if any of
+/// it would have to come from the disk, or the filesystem cannot tell.
+#[cfg(target_os = "linux")]
+fn read_resident(file: &File, bytes: &mut [u8], offset: u64) -> bool {
+    use rustix::io::{ReadWriteFlags, preadv2};
+    let len = bytes.len();
+    let buffers = &mut [std::io::IoSliceMut::new(bytes)];
+    // Any error, and a short read, leave the block to the blocking read, which
+    // reports what is wrong if something is.
+    preadv2(file, buffers, offset, ReadWriteFlags::NOWAIT).is_ok_and(|read| read == len)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_resident(_: &File, _: &mut [u8], _: u64) -> bool {
+    false
 }
 
 /// Appends the checksum to `section` and writes both. Returns the length.

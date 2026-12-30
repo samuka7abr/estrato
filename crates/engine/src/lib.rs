@@ -33,7 +33,7 @@ pub mod wal;
 
 pub use batch::{Op, WriteBatch};
 pub use cache::BlockCache;
-pub use db::Engine;
+pub use db::{DiskRead, Engine, Read};
 pub use error::{Error, Result};
 pub use memtable::{Entry, Memtable};
 pub use options::{FsyncPolicy, MAX_KEY_LEN, MAX_VALUE_LEN, Options};

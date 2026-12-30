@@ -14,7 +14,7 @@ use std::time::Instant;
 use crate::compaction::Schedule;
 use crate::log_sync::LogSync;
 use crate::manifest::{self, Manifest, TableMeta};
-use crate::sstable::{Table, TableOptions, TableWriter};
+use crate::sstable::{Block, Table, TableOptions, TableWriter};
 use crate::{Entry, Error, Memtable, Result};
 
 /// A table being written is synced each time it grows by this much, so that the
@@ -35,6 +35,29 @@ pub(crate) struct State {
 pub(crate) struct LiveTable {
     pub(crate) meta: TableMeta,
     pub(crate) table: Table,
+}
+
+/// The tables of one instant, newest first.
+pub(crate) type Tables = Arc<Vec<Arc<LiveTable>>>;
+
+/// How far [`Tree::probe`] got.
+pub(crate) enum Probe {
+    Found(Option<Entry>),
+    /// `block` of `tables[at]` has to come from the disk.
+    Disk {
+        tables: Tables,
+        at: usize,
+        block: Block,
+    },
+}
+
+pub(crate) fn search_tables(tables: &[Arc<LiveTable>], key: &[u8]) -> Result<Option<Entry>> {
+    for live in tables {
+        if let Some(entry) = live.table.get(key)? {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the flush thread has work, and what failed in the background.
@@ -120,22 +143,50 @@ impl Tree {
 
     /// The newest thing known about `key`.
     pub(crate) fn lookup(&self, key: &[u8]) -> Result<Option<Entry>> {
+        match self.search_memtables(key) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(tables) => search_tables(&tables, key),
+        }
+    }
+
+    /// [`Tree::lookup`] as far as it goes without waiting for the disk.
+    pub(crate) fn probe(&self, key: &[u8]) -> Result<Probe> {
+        let tables = match self.search_memtables(key) {
+            Ok(entry) => return Ok(Probe::Found(Some(entry))),
+            Err(tables) => tables,
+        };
+        for (at, live) in tables.iter().enumerate() {
+            let Some(block) = live.table.candidate(key) else {
+                continue;
+            };
+            let payload = match live.table.cached(block) {
+                Some(payload) => Some(payload),
+                None => live.table.resident(block)?,
+            };
+            let Some(payload) = payload else {
+                return Ok(Probe::Disk { tables, at, block });
+            };
+            if let Some(entry) = live.table.search(&payload, key)? {
+                return Ok(Probe::Found(Some(entry)));
+            }
+        }
+        Ok(Probe::Found(None))
+    }
+
+    /// The entry of a memtable, or else the tables to search, as they were at
+    /// the same instant.
+    fn search_memtables(&self, key: &[u8]) -> Result<Entry, Tables> {
         let (frozen, tables) = {
             let state = self.state();
             if let Some(entry) = state.active.get(key) {
-                return Ok(Some(entry.clone()));
+                return Ok(entry.clone());
             }
             (state.frozen.clone(), Arc::clone(&state.tables))
         };
-        if let Some(entry) = frozen.as_ref().and_then(|frozen| frozen.get(key)) {
-            return Ok(Some(entry.clone()));
+        match frozen.as_ref().and_then(|frozen| frozen.get(key)) {
+            Some(entry) => Ok(entry.clone()),
+            None => Err(tables),
         }
-        for live in tables.iter() {
-            if let Some(entry) = live.table.get(key)? {
-                return Ok(Some(entry));
-            }
-        }
-        Ok(None)
     }
 
     pub(crate) fn new_file_number(&self) -> u64 {

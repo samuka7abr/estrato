@@ -23,6 +23,8 @@ prometheus = { version = "0.14", default-features = false }
 proptest = "1"
 rand = "0.10"
 rand_distr = "0.6"
+# `preadv2` and `posix_fadvise` without `unsafe`.
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

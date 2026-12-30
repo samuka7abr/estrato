@@ -30,6 +30,9 @@ fn main() -> anyhow::Result<()> {
     if config.worker_threads > 0 {
         runtime.worker_threads(config.worker_threads);
     }
+    // Only reads that need the disk go to these; capped, because each thread
+    // that allocates costs memory.
+    runtime.max_blocking_threads(config.read_threads);
     runtime
         .enable_all()
         .build()?
