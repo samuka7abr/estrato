@@ -17,6 +17,7 @@
 //! merged in the background.
 
 mod batch;
+mod bloom;
 mod cache;
 mod compaction;
 mod db;
