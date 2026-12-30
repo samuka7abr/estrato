@@ -131,3 +131,40 @@ func TestAGetOfAnAbsentKeyUsesTheFilter(t *testing.T) {
 		t.Fatalf("the filter ruled out %d of 500 absent keys", hits)
 	}
 }
+
+// The comparison counts on Pebble skipping tables by their filters, as estrato
+// does: without it, its cost of reading an absent key would not be comparable.
+func TestReadsUseTheBloomFilter(t *testing.T) {
+	s, err := open(config{dir: t.TempDir(), fsync: "interval", fsyncInterval: time.Second,
+		memtableMB: 4, cacheMB: 8, blockKB: 4, bloomBits: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	for i := 0; i < 2000; i += 2 {
+		if err := s.db.Set([]byte("key:"+strconv.Itoa(100000+i)), []byte("v"), pebble.NoSync); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// Absent keys inside the range of the table, so that only its filter can
+	// rule them out.
+	for i := 1; i < 2000; i += 2 {
+		_, closer, err := s.db.Get([]byte("key:" + strconv.Itoa(100000+i)))
+		if !errors.Is(err, pebble.ErrNotFound) {
+			t.Fatalf("key %d: %v", i, err)
+		}
+		if closer != nil {
+			_ = closer.Close()
+		}
+	}
+	if hits := s.db.Metrics().Filter.Hits; hits < 900 {
+		t.Fatalf("the filter ruled out %d of 1000 absent keys", hits)
+	}
+}
