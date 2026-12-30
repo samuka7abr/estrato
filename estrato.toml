@@ -13,3 +13,5 @@ fsync_interval_ms = 100
 compaction_threads = 1
 compaction_trigger = 4       # tables of similar size that start a compaction
 stall_tables = 12            # writes wait for compaction at this many tables
+max_connections = 1024
+worker_threads = 0           # 0 = one per core

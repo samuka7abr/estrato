@@ -32,6 +32,10 @@ pub struct Config {
     pub compaction_threads: usize,
     pub compaction_trigger: usize,
     pub stall_tables: usize,
+    /// Further clients get an error and are disconnected.
+    pub max_connections: usize,
+    /// Threads that serve connections. 0 means one per core the process may use.
+    pub worker_threads: usize,
 }
 
 impl Default for Config {
@@ -50,6 +54,8 @@ impl Default for Config {
             compaction_threads: options.compaction_threads,
             compaction_trigger: options.compaction_trigger,
             stall_tables: options.stall_tables,
+            max_connections: 1024,
+            worker_threads: 0,
         }
     }
 }
@@ -58,7 +64,13 @@ impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let config: Self =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        anyhow::ensure!(
+            config.max_connections > 0,
+            "max_connections must be positive"
+        );
+        Ok(config)
     }
 
     pub fn engine_options(&self) -> anyhow::Result<Options> {

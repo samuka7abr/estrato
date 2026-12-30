@@ -1,0 +1,7 @@
+.git
+target
+data
+bench/results
+crates/*/fuzz
+# The image tag pins the toolchain; without this rustup would fetch it again.
+rust-toolchain.toml
