@@ -16,7 +16,7 @@ flowchart TB
 
     subgraph RAM["Memory, capped"]
         active["Active memtable"] --> frozen["Frozen memtable"]
-        cache["Bloom filters · Index · Block cache"]
+        cache["Index · Bloom filters · Block cache"]
     end
 
     subgraph DISK["Disk"]
@@ -35,12 +35,13 @@ flowchart TB
 
 - **Log before reply:** a write is in the write-ahead log, with a checksum, before it is acknowledged. With `fsync = "always"` it is also on disk.
 - **Group commit:** writes that arrive together share one `fsync`.
-- **Recovery:** a record cut at the end of the log is dropped and every earlier one comes back.
-- **Tested with `kill -9`:** 2,000 kills of the engine and the server, with both `fsync` modes, lost no acknowledged write. This says nothing about power failure.
+- **Recovery:** a record cut at the end of the log is dropped and every earlier one comes back. Damage with whole records after it refuses to open instead of dropping them.
+- **Bounded memory:** memtables, index, bloom filters, block cache and what a client can hold all have a cap.
+- **Tested with `kill -9`:** CI kills the engine and the server 500 times each, through flushes and compactions, and no acknowledged write is lost. This says nothing about power failure.
 
 ### Status
 
-Stages 1 and 2 are done. Flush to SSTables, the sparse index, the manifest and the comparison suite are on `main`; their stage results are still to be published.
+Stages 1 to 4 are done on a cloud VM; their official numbers wait for the local machine. Stage 5, the comparison, has its suite ready and no results yet.
 
 | Stage | Delivers |
 | --- | --- |
@@ -52,17 +53,19 @@ Stages 1 and 2 are done. Flush to SSTables, the sparse index, the manifest and t
 
 ## Performance
 
-**Provisional:** stage 2 on a 4 vCPU cloud VM, server on 2 cores and load generator on the other 2, 1M keys of 16 bytes with 512-byte values, 64 connections, `fsync = "always"`, everything in memory. Zipfian access; medians of 5 runs.
+**Provisional:** all of this comes from a 4 vCPU cloud VM, with the server on 2 cores and the load generator on the other 2. Keys of 16 bytes, values of 512 bytes, 64 connections, `fsync = "always"`, zipfian access. These are not official results.
+
+**5.3 GB in 256 MiB, for an hour.** 10M keys, 50% reads and 50% updates at 20,000 ops/s: 72M operations with no error, p99 2.6 ms, anonymous memory peaking at 220 MiB. The p99 of a typical second with compaction running was 2.5x the one without. [Stage 4](bench/results/stage-4-cloud.md) has the method and what was not verified.
+
+With 1M keys and no memory limit, so that reads come from the page cache; medians of 3 runs:
 
 | Scenario | Max ops/s | CPU per op at 20k ops/s | p99 at 20k ops/s |
 | --- | ---: | ---: | ---: |
-| A: 50% reads, 50% updates | 160 k | 29 µs | 2.0 ms |
-| B: 95% reads, 5% updates | 219 k | 16 µs | 0.40 ms |
-| C: reads only | 310 k | 10 µs | 0.05 ms |
+| A: 50% reads, 50% updates | 133 k | 34 µs | 1.5 ms |
+| B: 95% reads, 5% updates | 194 k | 21 µs | 0.51 ms |
+| C: reads only | 228 k | 13 µs | 0.05 ms |
 
-Group commit: 64 connections write 24x as fast as one. This cloud disk is mounted `nobarrier`, so `fsync` costs less than on a real one.
-
-These are not official results. The [stage 2 file](bench/results/stage-2-cloud.md) has the uniform runs, the tail latency and the cross-check.
+Group commit: 64 connections write 24x as fast as one ([stage 2](bench/results/stage-2-cloud.md)). This cloud disk is mounted `nobarrier`, so `fsync` costs less than on a real one.
 
 ## Run locally
 
@@ -80,7 +83,7 @@ make bench                  # Compare with Redis, Kvrocks and Pebble (needs Dock
 
 ```sh
 make lint test                               # Format, clippy and tests
-make build && ./target/release/crashtest     # 500 cycles of kill -9
+make crash                                   # 500 cycles of kill -9, engine and server
 ```
 
 Property tests compare the engine with a `BTreeMap` over random operations and restarts. The RESP parser, the log replay and the table reader have fuzz targets.
