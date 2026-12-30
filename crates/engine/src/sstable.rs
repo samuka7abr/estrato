@@ -1,0 +1,482 @@
+//! Sorted string tables: immutable files, sorted by key, one entry per key.
+//! Format: docs/ARCHITECTURE.md.
+//!
+//! Only the sparse index, the last key of each block, stays in memory. A read
+//! fetches one block from the file.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+
+use bytes::Bytes;
+
+use crate::wal::{self, KIND_DELETE, KIND_PUT};
+use crate::{Entry, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Result};
+
+/// Last bytes of every table.
+pub const MAGIC: [u8; 8] = *b"ESTRSST1";
+const VERSION: u32 = 1;
+const FOOTER_LEN: usize = 48;
+const CRC_LEN: usize = 4;
+
+/// A table open for reading.
+#[derive(Debug)]
+pub struct Table {
+    path: PathBuf,
+    file: File,
+    index: Index,
+    smallest: Box<[u8]>,
+    bytes: u64,
+    entries: u64,
+}
+
+/// Where each block is and the last key in it. The keys share one buffer: an
+/// allocation per block would cost more than the key.
+#[derive(Debug, Default)]
+struct Index {
+    keys: Vec<u8>,
+    blocks: Vec<Block>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    offset: u64,
+    /// With its checksum.
+    len: u32,
+    /// Where the last key of the block ends in `Index::keys`.
+    key_end: u32,
+}
+
+impl Index {
+    fn push(&mut self, last_key: &[u8], offset: u64, len: u32) -> Option<()> {
+        self.keys.extend_from_slice(last_key);
+        let key_end = u32::try_from(self.keys.len()).ok()?;
+        self.blocks.push(Block {
+            offset,
+            len,
+            key_end,
+        });
+        Some(())
+    }
+
+    fn last_key(&self, block: usize) -> &[u8] {
+        let start = match block {
+            0 => 0,
+            _ => self.blocks[block - 1].key_end,
+        };
+        &self.keys[start as usize..self.blocks[block].key_end as usize]
+    }
+
+    /// The only block that can hold `key`.
+    fn find(&self, key: &[u8]) -> Option<Block> {
+        let (mut low, mut high) = (0, self.blocks.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.last_key(middle) < key {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        self.blocks.get(low).copied()
+    }
+}
+
+impl Table {
+    /// Opens a table and loads its index. Every offset is checked here, so that
+    /// a damaged file is an error and never a wrong answer.
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let bytes = file.metadata()?.len();
+        let body = bytes
+            .checked_sub(FOOTER_LEN as u64)
+            .ok_or_else(|| corrupted(path, "shorter than a footer"))?;
+        let mut footer = [0; FOOTER_LEN];
+        file.read_exact_at(&mut footer, body)?;
+        let footer = Footer::decode(&footer).ok_or_else(|| corrupted(path, "bad footer"))?;
+        let index_end = footer.index_offset.checked_add(u64::from(footer.index_len));
+        let filter_end = footer
+            .filter_offset
+            .checked_add(u64::from(footer.filter_len));
+        if index_end != Some(body) || filter_end != Some(footer.index_offset) {
+            return Err(corrupted(path, "sections do not add up to the file"));
+        }
+
+        let mut section = vec![0; footer.index_len as usize];
+        file.read_exact_at(&mut section, footer.index_offset)?;
+        let index = checked(&section)
+            .and_then(|payload| decode_index(payload, footer.filter_offset))
+            .ok_or_else(|| corrupted(path, "bad index"))?;
+
+        let mut table = Self {
+            path: path.to_owned(),
+            file,
+            index,
+            smallest: Box::default(),
+            bytes,
+            entries: footer.entries,
+        };
+        let first = table.read_block(table.index.blocks[0])?;
+        table.smallest = next_entry(&mut checked_payload(&first))
+            .ok_or_else(|| corrupted(path, "bad block"))?
+            .0
+            .into();
+        Ok(table)
+    }
+
+    /// What this table knows about `key`. `None` means nothing: look further
+    /// down.
+    pub fn get(&self, key: &[u8]) -> Result<Option<Entry>> {
+        if key < self.smallest() {
+            return Ok(None);
+        }
+        let Some(block) = self.index.find(key) else {
+            return Ok(None);
+        };
+        let block = self.read_block(block)?;
+        let mut input = checked_payload(&block);
+        while !input.is_empty() {
+            let (found, value) =
+                next_entry(&mut input).ok_or_else(|| corrupted(&self.path, "bad entry"))?;
+            if found == key {
+                // Copied: a slice would keep the whole block alive.
+                return Ok(Some(match value {
+                    Some(value) => Entry::Value(Bytes::copy_from_slice(value)),
+                    None => Entry::Tombstone,
+                }));
+            }
+            if found > key {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    /// The block with its checksum, verified.
+    fn read_block(&self, block: Block) -> Result<Vec<u8>> {
+        let mut bytes = vec![0; block.len as usize];
+        self.file.read_exact_at(&mut bytes, block.offset)?;
+        if checked(&bytes).is_none() {
+            return Err(corrupted(&self.path, "block with a bad checksum"));
+        }
+        Ok(bytes)
+    }
+
+    pub fn smallest(&self) -> &[u8] {
+        &self.smallest
+    }
+
+    pub fn largest(&self) -> &[u8] {
+        self.index.last_key(self.index.blocks.len() - 1)
+    }
+
+    /// Size of the file.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Keys in the table, tombstones included.
+    pub fn entries(&self) -> u64 {
+        self.entries
+    }
+}
+
+/// Writes a table. Keys must be added in ascending order, and at least one.
+#[derive(Debug)]
+pub struct TableWriter {
+    path: PathBuf,
+    file: BufWriter<File>,
+    block_bytes: usize,
+    block: Vec<u8>,
+    smallest: Vec<u8>,
+    last_key: Vec<u8>,
+    index: Index,
+    offset: u64,
+    entries: u64,
+}
+
+impl TableWriter {
+    /// A block closes when it passes `block_bytes`.
+    pub fn create(path: &Path, block_bytes: usize) -> Result<Self> {
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            file: BufWriter::with_capacity(256 << 10, file),
+            block_bytes,
+            block: Vec::new(),
+            smallest: Vec::new(),
+            last_key: Vec::new(),
+            index: Index::default(),
+            offset: 0,
+            entries: 0,
+        })
+    }
+
+    pub fn add(&mut self, key: &[u8], entry: &Entry) -> Result<()> {
+        debug_assert!(self.entries == 0 || key > &self.last_key[..]);
+        // `WriteBatch` has checked both lengths, so the casts keep every bit.
+        self.block
+            .extend_from_slice(&(key.len() as u16).to_le_bytes());
+        self.block.extend_from_slice(key);
+        let (kind, value) = match entry {
+            Entry::Value(value) => (KIND_PUT, &value[..]),
+            Entry::Tombstone => (KIND_DELETE, &[][..]),
+        };
+        self.block.push(kind);
+        self.block
+            .extend_from_slice(&(value.len() as u32).to_le_bytes());
+        self.block.extend_from_slice(value);
+        if self.entries == 0 {
+            self.smallest.extend_from_slice(key);
+        }
+        self.last_key.clear();
+        self.last_key.extend_from_slice(key);
+        self.entries += 1;
+        if self.block.len() >= self.block_bytes {
+            self.close_block()?;
+        }
+        Ok(())
+    }
+
+    fn close_block(&mut self) -> Result<()> {
+        let len = write_section(&mut self.file, &mut self.block)?;
+        self.index
+            .push(&self.last_key, self.offset, len)
+            .ok_or(Error::InvalidOption("table too large for its index"))?;
+        self.offset += u64::from(len);
+        self.block.clear();
+        Ok(())
+    }
+
+    /// Writes index and footer, syncs file and directory and returns the table
+    /// open for reading.
+    pub fn finish(mut self) -> Result<Table> {
+        if !self.block.is_empty() {
+            self.close_block()?;
+        }
+        if self.index.blocks.is_empty() {
+            return Err(Error::InvalidOption("a table needs at least one entry"));
+        }
+
+        let mut section = Vec::new();
+        for (number, block) in self.index.blocks.iter().enumerate() {
+            let key = self.index.last_key(number);
+            section.extend_from_slice(&(key.len() as u16).to_le_bytes());
+            section.extend_from_slice(key);
+            section.extend_from_slice(&block.offset.to_le_bytes());
+            section.extend_from_slice(&block.len.to_le_bytes());
+        }
+        let index_len = write_section(&mut self.file, &mut section)?;
+        // The filter of stage 4 goes between the blocks and the index.
+        let footer = Footer {
+            index_offset: self.offset,
+            index_len,
+            filter_offset: self.offset,
+            filter_len: 0,
+            entries: self.entries,
+        };
+        self.file.write_all(&footer.encode())?;
+        let file = self.file.into_inner().map_err(|error| error.into_error())?;
+        file.sync_all()?;
+        wal::sync_parent(&self.path)?;
+
+        self.index.keys.shrink_to_fit();
+        self.index.blocks.shrink_to_fit();
+        Ok(Table {
+            file: File::open(&self.path)?,
+            bytes: self.offset + u64::from(index_len) + FOOTER_LEN as u64,
+            path: self.path,
+            index: self.index,
+            smallest: self.smallest.into(),
+            entries: self.entries,
+        })
+    }
+}
+
+/// Appends the checksum to `section` and writes both. Returns the length.
+fn write_section(file: &mut impl Write, section: &mut Vec<u8>) -> Result<u32> {
+    let crc = crc32c::crc32c(section);
+    section.extend_from_slice(&crc.to_le_bytes());
+    let len = u32::try_from(section.len())
+        .map_err(|_| Error::InvalidOption("table section too large"))?;
+    file.write_all(section)?;
+    Ok(len)
+}
+
+/// The payload of a section, if its checksum is right.
+fn checked(section: &[u8]) -> Option<&[u8]> {
+    let (payload, crc) = section.split_last_chunk::<CRC_LEN>()?;
+    (crc32c::crc32c(payload) == u32::from_le_bytes(*crc)).then_some(payload)
+}
+
+/// The entries of a block that [`Table::read_block`] has verified.
+fn checked_payload(block: &[u8]) -> &[u8] {
+    &block[..block.len().saturating_sub(CRC_LEN)]
+}
+
+/// Key and value of the next entry of a block, `None` for a deleted key.
+fn next_entry<'a>(input: &mut &'a [u8]) -> Option<(&'a [u8], Option<&'a [u8]>)> {
+    let key_len = usize::from(u16::from_le_bytes(wal::take_array(input)?));
+    if key_len > MAX_KEY_LEN {
+        return None;
+    }
+    let key = wal::take(input, key_len)?;
+    let [kind] = wal::take_array(input)?;
+    let value_len = u32::from_le_bytes(wal::take_array(input)?) as usize;
+    if value_len > MAX_VALUE_LEN {
+        return None;
+    }
+    let value = wal::take(input, value_len)?;
+    match kind {
+        KIND_PUT => Some((key, Some(value))),
+        KIND_DELETE if value.is_empty() => Some((key, None)),
+        _ => None,
+    }
+}
+
+/// `None` unless the blocks cover `0..data_end` with ascending last keys.
+fn decode_index(mut input: &[u8], data_end: u64) -> Option<Index> {
+    let mut index = Index::default();
+    let mut end = 0;
+    while !input.is_empty() {
+        let key_len = usize::from(u16::from_le_bytes(wal::take_array(&mut input)?));
+        if key_len > MAX_KEY_LEN {
+            return None;
+        }
+        let key = wal::take(&mut input, key_len)?;
+        let offset = u64::from_le_bytes(wal::take_array(&mut input)?);
+        let len = u32::from_le_bytes(wal::take_array(&mut input)?);
+        let ascending = index.blocks.is_empty() || index.last_key(index.blocks.len() - 1) < key;
+        if offset != end || (len as usize) <= CRC_LEN || !ascending {
+            return None;
+        }
+        end = offset.checked_add(u64::from(len))?;
+        if end > data_end {
+            return None;
+        }
+        index.push(key, offset, len)?;
+    }
+    index.keys.shrink_to_fit();
+    index.blocks.shrink_to_fit();
+    (end == data_end && !index.blocks.is_empty()).then_some(index)
+}
+
+struct Footer {
+    index_offset: u64,
+    index_len: u32,
+    filter_offset: u64,
+    filter_len: u32,
+    entries: u64,
+}
+
+impl Footer {
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(FOOTER_LEN);
+        bytes.extend_from_slice(&self.index_offset.to_le_bytes());
+        bytes.extend_from_slice(&self.index_len.to_le_bytes());
+        bytes.extend_from_slice(&self.filter_offset.to_le_bytes());
+        bytes.extend_from_slice(&self.filter_len.to_le_bytes());
+        bytes.extend_from_slice(&self.entries.to_le_bytes());
+        bytes.extend_from_slice(&VERSION.to_le_bytes());
+        let crc = crc32c::crc32c(&bytes);
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        bytes.extend_from_slice(&MAGIC);
+        bytes
+    }
+
+    fn decode(footer: &[u8; FOOTER_LEN]) -> Option<Self> {
+        let fields = checked(footer.strip_suffix(&MAGIC)?)?;
+        let input = &mut &fields[..];
+        let decoded = Self {
+            index_offset: u64::from_le_bytes(wal::take_array(input)?),
+            index_len: u32::from_le_bytes(wal::take_array(input)?),
+            filter_offset: u64::from_le_bytes(wal::take_array(input)?),
+            filter_len: u32::from_le_bytes(wal::take_array(input)?),
+            entries: u64::from_le_bytes(wal::take_array(input)?),
+        };
+        (u32::from_le_bytes(wal::take_array(input)?) == VERSION).then_some(decoded)
+    }
+}
+
+fn corrupted(path: &Path, reason: &'static str) -> Error {
+    Error::Corrupted {
+        path: path.to_owned(),
+        reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(i: u32) -> Entry {
+        match i % 7 {
+            0 => Entry::Tombstone,
+            // Larger than a block.
+            1 => Entry::Value(vec![1; 500].into()),
+            _ => Entry::Value(format!("value {i}").into()),
+        }
+    }
+
+    fn key(i: u32) -> Vec<u8> {
+        format!("key{i:05}").into_bytes()
+    }
+
+    fn write(path: &Path, count: u32) -> Table {
+        let mut writer = TableWriter::create(path, 128).unwrap();
+        // Even numbers only, to have keys that are missing in between.
+        for i in 0..count {
+            writer.add(&key(2 * i), &entry(i)).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn what_was_written_is_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sst");
+        let written = write(&path, 200);
+        let opened = Table::open(&path).unwrap();
+
+        for table in [written, opened] {
+            assert_eq!(table.smallest(), key(0));
+            assert_eq!(table.largest(), key(398));
+            assert_eq!(table.entries(), 200);
+            assert_eq!(table.bytes(), std::fs::metadata(&path).unwrap().len());
+            for i in 0..200 {
+                assert_eq!(table.get(&key(2 * i)).unwrap(), Some(entry(i)), "{i}");
+                assert_eq!(table.get(&key(2 * i + 1)).unwrap(), None, "{i}");
+            }
+            assert_eq!(table.get(b"a").unwrap(), None);
+            assert_eq!(table.get(b"z").unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn any_damaged_byte_or_cut_is_caught() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sst");
+        write(&path, 20);
+        let good = std::fs::read(&path).unwrap();
+        let read_all = || -> Result<()> {
+            let table = Table::open(&path)?;
+            for i in 0..20 {
+                assert_eq!(table.get(&key(2 * i))?, Some(entry(i)));
+            }
+            Ok(())
+        };
+        read_all().unwrap();
+
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 1;
+            std::fs::write(&path, bad).unwrap();
+            assert!(matches!(read_all(), Err(Error::Corrupted { .. })), "{at}");
+        }
+        for len in 0..good.len() {
+            std::fs::write(&path, &good[..len]).unwrap();
+            assert!(read_all().is_err(), "{len}");
+        }
+    }
+}

@@ -1,0 +1,292 @@
+//! The levels of the tree, newest to oldest: the active memtable, the frozen
+//! one and the tables. The engine writes the first; the flush thread turns the
+//! second into a table.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard};
+use std::time::Instant;
+
+use crate::log_sync::LogSync;
+use crate::manifest::{self, Manifest, TableMeta};
+use crate::sstable::{Table, TableWriter};
+use crate::{Entry, Error, Memtable, Result};
+
+#[derive(Debug)]
+pub(crate) struct State {
+    pub(crate) active: Memtable,
+    /// Full and waiting for its flush. There is at most one.
+    pub(crate) frozen: Option<Arc<Memtable>>,
+    /// Newest first. Shared, so that a read can leave the lock before it
+    /// touches the disk.
+    pub(crate) tables: Arc<Vec<Arc<LiveTable>>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct LiveTable {
+    pub(crate) meta: TableMeta,
+    table: Table,
+}
+
+/// Whether the flush thread has work, and how the last one ended.
+#[derive(Debug, Default)]
+struct Flushing {
+    busy: bool,
+    failure: Option<Error>,
+}
+
+/// What the engine and the flush thread share.
+#[derive(Debug)]
+pub(crate) struct Tree {
+    dir: PathBuf,
+    block_bytes: usize,
+    state: RwLock<State>,
+    /// The next number for a log or a table.
+    next_file: AtomicU64,
+    pub(crate) log: Arc<LogSync>,
+    flushing: Mutex<Flushing>,
+    flushed: Condvar,
+    pub(crate) flushes: AtomicU64,
+    pub(crate) flush_bytes: AtomicU64,
+    pub(crate) flush_nanos: AtomicU64,
+}
+
+impl Tree {
+    pub(crate) fn new(
+        dir: PathBuf,
+        block_bytes: usize,
+        tables: Vec<Arc<LiveTable>>,
+        next_file: u64,
+        log: Arc<LogSync>,
+    ) -> Self {
+        Self {
+            dir,
+            block_bytes,
+            state: RwLock::new(State {
+                active: Memtable::default(),
+                frozen: None,
+                tables: Arc::new(tables),
+            }),
+            next_file: AtomicU64::new(next_file),
+            log,
+            flushing: Mutex::default(),
+            flushed: Condvar::new(),
+            flushes: AtomicU64::new(0),
+            flush_bytes: AtomicU64::new(0),
+            flush_nanos: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn state(&self) -> RwLockReadGuard<'_, State> {
+        self.state.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn update<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        change(&mut self.state.write().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The newest thing known about `key`.
+    pub(crate) fn lookup(&self, key: &[u8]) -> Result<Option<Entry>> {
+        let (frozen, tables) = {
+            let state = self.state();
+            if let Some(entry) = state.active.get(key) {
+                return Ok(Some(entry.clone()));
+            }
+            (state.frozen.clone(), Arc::clone(&state.tables))
+        };
+        if let Some(entry) = frozen.as_ref().and_then(|frozen| frozen.get(key)) {
+            return Ok(Some(entry.clone()));
+        }
+        for live in tables.iter() {
+            if let Some(entry) = live.table.get(key)? {
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn new_file_number(&self) -> u64 {
+        self.next_file.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Writes the entries of `memtable` as a table, durable when it returns.
+    fn write_table(&self, memtable: &Memtable) -> Result<LiveTable> {
+        let started = Instant::now();
+        let number = self.new_file_number();
+        let path = table_path(&self.dir, number);
+        let mut writer = TableWriter::create(&path, self.block_bytes)?;
+        for (key, entry) in memtable.iter() {
+            writer.add(key, entry)?;
+        }
+        let table = writer.finish()?;
+        self.flushes.fetch_add(1, Ordering::Relaxed);
+        self.flush_bytes.fetch_add(table.bytes(), Ordering::Relaxed);
+        self.flush_nanos
+            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        Ok(LiveTable {
+            meta: TableMeta::of(number, &table),
+            table,
+        })
+    }
+
+    /// Turns `memtable`, which holds the logs below `oldest_wal`, into the
+    /// newest table: table, then manifest, then the logs go. A frozen memtable
+    /// leaves in the same step as its table arrives.
+    ///
+    /// Only one thread at a time may call it: the engine while it opens, the
+    /// flush thread afterwards.
+    pub(crate) fn flush(&self, memtable: &Memtable, oldest_wal: u64) -> Result<()> {
+        let table = Arc::new(self.write_table(memtable)?);
+        let mut tables = vec![table];
+        tables.extend(self.state().tables.iter().cloned());
+        Manifest {
+            next_file: self.next_file.load(Ordering::Relaxed),
+            oldest_wal,
+            tables: tables.iter().map(|live| live.meta.clone()).collect(),
+        }
+        .store(&self.dir)?;
+        self.update(|state| {
+            state.tables = Arc::new(tables);
+            state.frozen = None;
+        });
+        delete_logs_below(&self.dir, oldest_wal)?;
+        Ok(())
+    }
+
+    /// Marks the flush thread as busy, before the job is sent to it.
+    pub(crate) fn flush_started(&self) {
+        self.flushing().busy = true;
+    }
+
+    /// Waits for the flush thread to be idle and says how long that took.
+    pub(crate) fn wait_for_flush(&self) -> Option<std::time::Duration> {
+        let mut flushing = self.flushing();
+        if !flushing.busy {
+            return None;
+        }
+        let started = Instant::now();
+        while flushing.busy {
+            flushing = self
+                .flushed
+                .wait(flushing)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        Some(started.elapsed())
+    }
+
+    /// Fails once anything has failed to reach the disk. The first caller
+    /// after a failed flush gets its cause.
+    pub(crate) fn healthy(&self) -> Result<()> {
+        if let Some(failure) = self.flushing().failure.take() {
+            return Err(failure);
+        }
+        self.log.check()
+    }
+
+    fn flushing(&self) -> std::sync::MutexGuard<'_, Flushing> {
+        self.flushing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The flush thread: one job for each frozen memtable, until the engine
+    /// drops the sender.
+    pub(crate) fn run_flushes(&self, jobs: Receiver<u64>) {
+        for oldest_wal in jobs {
+            let frozen = self.state().frozen.clone();
+            let outcome = match frozen {
+                Some(frozen) => self.flush(&frozen, oldest_wal),
+                None => Ok(()),
+            };
+            let mut flushing = self.flushing();
+            if let Err(error) = outcome {
+                // Poisoned before anyone can see the thread as idle: nothing
+                // may replace the frozen memtable that is not on disk.
+                self.log.poison();
+                flushing.failure = Some(error);
+            }
+            flushing.busy = false;
+            drop(flushing);
+            self.flushed.notify_all();
+        }
+    }
+}
+
+/// Opens the tables of the manifest, newest first, and checks that they are the
+/// ones it describes.
+pub(crate) fn open_tables(dir: &Path, manifest: &Manifest) -> Result<Vec<Arc<LiveTable>>> {
+    let mut tables = Vec::with_capacity(manifest.tables.len());
+    for meta in &manifest.tables {
+        let path = table_path(dir, meta.number);
+        let table = Table::open(&path)?;
+        if TableMeta::of(meta.number, &table) != *meta {
+            return Err(Error::Corrupted {
+                path,
+                reason: "not the table of the manifest",
+            });
+        }
+        tables.push(Arc::new(LiveTable {
+            meta: meta.clone(),
+            table,
+        }));
+    }
+    Ok(tables)
+}
+
+/// Deletes what a crash left behind: tables that the manifest does not list,
+/// logs that are already in tables and half a manifest.
+pub(crate) fn delete_leftovers(dir: &Path, manifest: &Manifest) -> io::Result<()> {
+    let live: HashSet<u64> = manifest.tables.iter().map(|table| table.number).collect();
+    for (number, path) in numbered(dir, "sst")? {
+        if !live.contains(&number) {
+            fs::remove_file(path)?;
+        }
+    }
+    match fs::remove_file(dir.join(manifest::TEMPORARY)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    delete_logs_below(dir, manifest.oldest_wal)
+}
+
+fn delete_logs_below(dir: &Path, oldest_wal: u64) -> io::Result<()> {
+    for (number, path) in numbered(dir, "wal")? {
+        if number < oldest_wal {
+            fs::remove_file(path)?;
+        }
+    }
+    crate::wal::sync_parent(&dir.join(manifest::FILE))
+}
+
+pub(crate) fn log_path(dir: &Path, number: u64) -> PathBuf {
+    dir.join(format!("{number:06}.wal"))
+}
+
+fn table_path(dir: &Path, number: u64) -> PathBuf {
+    dir.join(format!("{number:06}.sst"))
+}
+
+/// The files of `dir` with this extension and a number for a name, oldest
+/// first.
+pub(crate) fn numbered(dir: &Path, extension: &str) -> io::Result<Vec<(u64, PathBuf)>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|found| found == extension)
+            && let Some(number) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.parse::<u64>().ok())
+        {
+            files.push((number, path));
+        }
+    }
+    files.sort_unstable();
+    Ok(files)
+}

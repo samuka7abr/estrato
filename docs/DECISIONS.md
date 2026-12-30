@@ -29,3 +29,8 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | `make bench` limits the server with a `systemd` user scope | Docker | No root and no image, and the same cgroup files |
 | 2026-12-30 | The CI gate compares base and head in the same job, with `fsync = "interval"` | A stored baseline; `always` | Runners differ between jobs, and the disk would set the size of each group commit |
 | 2026-12-30 | Fixed target of 20,000 ops/s, plus closed-loop runs for maximum throughput | Only one of them | CPU and latency compare at the same rate; throughput needs saturation |
+| 2026-12-30 | A log at four times `memtable_mb` freezes the memtable even if it has room | Rotating by memtable size only | Overwrites of the same keys would grow the log without bound |
+| 2026-12-30 | Recovery writes the older logs to tables inside `open` | Loading every log into memory | Recovery stays within the memory that writing used |
+| 2026-12-30 | A failed flush poisons the engine, like a failed log write | Retrying the flush | What reached the disk is unknown; reopening recovers from the log |
+| 2026-12-30 | A `DEL` looks its key up before the log is written | Answering from the memtables only | The reply says whether the key existed. It may read the disk in the commit thread until the bloom filter of stage 4 |
+| 2026-12-30 | The server hands its copies to the engine (`write_owned`) | Dropping the server's copy | The copy stays in the parallel connection tasks, not in the single commit thread |

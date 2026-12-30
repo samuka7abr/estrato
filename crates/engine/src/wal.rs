@@ -242,13 +242,13 @@ fn decode(mut payload: &[u8], apply: &mut impl FnMut(Op)) -> Option<()> {
     input.is_empty().then_some(())
 }
 
-fn take<'a>(input: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+pub(crate) fn take<'a>(input: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
     let (head, rest) = input.split_at_checked(len)?;
     *input = rest;
     Some(head)
 }
 
-fn take_array<const N: usize>(input: &mut &[u8]) -> Option<[u8; N]> {
+pub(crate) fn take_array<const N: usize>(input: &mut &[u8]) -> Option<[u8; N]> {
     take(input, N)?.try_into().ok()
 }
 
