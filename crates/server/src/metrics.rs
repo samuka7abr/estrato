@@ -44,6 +44,7 @@ pub mod names {
     pub const TABLES: &str = "estrato_sstables";
     pub const TABLE_BYTES: &str = "estrato_sstable_bytes";
     pub const BLOCK_CACHE_BYTES: &str = "estrato_block_cache_bytes";
+    pub const TABLE_MEMORY_BYTES: &str = "estrato_table_memory_bytes";
     pub const BLOCK_CACHE_HITS: &str = "estrato_block_cache_hits_total";
     pub const BLOCK_CACHE_MISSES: &str = "estrato_block_cache_misses_total";
     pub const BLOOM_NEGATIVES: &str = "estrato_bloom_negatives_total";
@@ -206,6 +207,11 @@ fn render_engine(out: &mut String, stats: &Stats) {
         names::BLOCK_CACHE_BYTES,
         "Memory of the block cache.",
         stats.block_cache_bytes,
+    );
+    gauge(
+        names::TABLE_MEMORY_BYTES,
+        "Indexes and filters held in memory.",
+        stats.table_memory_bytes,
     );
     let mut counter = |name, help, number: f64| value(name, "counter", help, number);
     counter(
@@ -388,7 +394,7 @@ mod tests {
             assert!(text.contains(&format!("# TYPE {name} ")), "{name}");
             count += 1;
         }
-        assert_eq!(count, 25);
+        assert_eq!(count, 26);
         assert!(text.contains("estrato_command_errors_total{command=\"set\"} 1"));
     }
 }

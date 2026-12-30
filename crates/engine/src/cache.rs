@@ -78,18 +78,26 @@ impl BlockCache {
         self.next_table.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// A data block, counted as a hit if it is there.
     pub(crate) fn get(&self, id: BlockId) -> Option<Bytes> {
-        let found = self.shard(id).blocks.get_mut(&id).map(|cached| {
+        let found = self.get_partition(id);
+        if found.is_some() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
+        found
+    }
+
+    /// An index partition. The counters are about data blocks only.
+    pub(crate) fn get_partition(&self, id: BlockId) -> Option<Bytes> {
+        self.shard(id).blocks.get_mut(&id).map(|cached| {
             cached.used = true;
             cached.block.clone()
-        });
-        let counter = if found.is_some() {
-            &self.hits
-        } else {
-            &self.misses
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
-        found
+        })
+    }
+
+    /// A data block was not there and was read.
+    pub(crate) fn miss(&self) {
+        self.misses.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn insert(&self, id: BlockId, block: Bytes) {

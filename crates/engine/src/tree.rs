@@ -14,7 +14,7 @@ use std::time::Instant;
 use crate::compaction::Schedule;
 use crate::log_sync::LogSync;
 use crate::manifest::{self, Manifest, TableMeta};
-use crate::sstable::{Block, Table, TableOptions, TableWriter};
+use crate::sstable::{Lookup, Table, TableOptions, TableWriter};
 use crate::{Entry, Error, Memtable, Result};
 
 /// A table being written is synced each time it grows by this much, so that the
@@ -43,11 +43,10 @@ pub(crate) type Tables = Arc<Vec<Arc<LiveTable>>>;
 /// How far [`Tree::probe`] got.
 pub(crate) enum Probe {
     Found(Option<Entry>),
-    /// `block` of `tables[at]` has to come from the disk.
+    /// `tables[at]` has to read the disk, and the ones before it know nothing.
     Disk {
         tables: Tables,
         at: usize,
-        block: Block,
     },
 }
 
@@ -156,18 +155,10 @@ impl Tree {
             Err(tables) => tables,
         };
         for (at, live) in tables.iter().enumerate() {
-            let Some(block) = live.table.candidate(key) else {
-                continue;
-            };
-            let payload = match live.table.cached(block) {
-                Some(payload) => Some(payload),
-                None => live.table.resident(block)?,
-            };
-            let Some(payload) = payload else {
-                return Ok(Probe::Disk { tables, at, block });
-            };
-            if let Some(entry) = live.table.search(&payload, key)? {
-                return Ok(Probe::Found(Some(entry)));
+            match live.table.lookup(key, false)? {
+                Lookup::Found(Some(entry)) => return Ok(Probe::Found(Some(entry))),
+                Lookup::Found(None) => {}
+                Lookup::OnDisk => return Ok(Probe::Disk { tables, at }),
             }
         }
         Ok(Probe::Found(None))

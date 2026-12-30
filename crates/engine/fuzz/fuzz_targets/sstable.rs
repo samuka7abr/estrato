@@ -21,21 +21,18 @@ fuzz_target!(|data: &[u8]| {
         // One block of entries under a good index.
         1 => {
             let block = section(data);
-            let mut index = 1u16.to_le_bytes().to_vec();
-            index.push(0xff);
-            index.extend_from_slice(&0u64.to_le_bytes());
-            index.extend_from_slice(&(block.len() as u32).to_le_bytes());
-            table(block, Vec::new(), section(&index))
+            let partition = one_partition(block.len());
+            table(block, partition)
         }
-        // An index over a good block.
-        2 => table(one_block(), Vec::new(), section(data)),
-        // A filter over a good block and index.
+        // A partition over a good block.
+        2 => table(one_block(), section(data)),
+        // A filter in a good partition.
         _ => {
             let block = one_block();
-            let mut index = b"\x01\x00k".to_vec();
-            index.extend_from_slice(&0u64.to_le_bytes());
-            index.extend_from_slice(&(block.len() as u32).to_le_bytes());
-            table(block, section(data), section(&index))
+            let mut partition = (data.len() as u32).to_le_bytes().to_vec();
+            partition.extend_from_slice(data);
+            partition.extend_from_slice(&entries(block.len()));
+            table(block, section(&partition))
         }
     };
     let dir = tempfile::tempdir().unwrap();
@@ -66,18 +63,38 @@ fn one_block() -> Vec<u8> {
     section(b"\x01\x00k\x01\x01\x00\x00\x00v")
 }
 
-/// Blocks, filter, index and a footer that agrees with them.
-fn table(mut bytes: Vec<u8>, filter: Vec<u8>, index: Vec<u8>) -> Vec<u8> {
-    let data_end = bytes.len() as u64;
-    bytes.extend_from_slice(&filter);
-    let index_offset = bytes.len() as u64;
-    bytes.extend_from_slice(&index);
-    let mut footer = index_offset.to_le_bytes().to_vec();
-    footer.extend_from_slice(&(index.len() as u32).to_le_bytes());
-    footer.extend_from_slice(&data_end.to_le_bytes());
-    footer.extend_from_slice(&(filter.len() as u32).to_le_bytes());
+/// The entries of a partition that lists one block of `len` bytes, the key
+/// `0xff`, with where the entry starts.
+fn entries(len: usize) -> Vec<u8> {
+    let mut entries = 1u16.to_le_bytes().to_vec();
+    entries.push(0xff);
+    entries.extend_from_slice(&0u64.to_le_bytes());
+    entries.extend_from_slice(&(len as u32).to_le_bytes());
+    entries.extend_from_slice(&0u32.to_le_bytes());
+    entries.extend_from_slice(&1u32.to_le_bytes());
+    entries
+}
+
+/// A partition with no filter.
+fn one_partition(len: usize) -> Vec<u8> {
+    let mut partition = 0u32.to_le_bytes().to_vec();
+    partition.extend_from_slice(&entries(len));
+    section(&partition)
+}
+
+/// Blocks, partition, top index and a footer that agrees with them.
+fn table(mut bytes: Vec<u8>, partition: Vec<u8>) -> Vec<u8> {
+    let mut top = 1u16.to_le_bytes().to_vec();
+    top.push(0xff);
+    top.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    top.extend_from_slice(&(partition.len() as u32).to_le_bytes());
+    let top = section(&top);
+    bytes.extend_from_slice(&partition);
+    let mut footer = (bytes.len() as u64).to_le_bytes().to_vec();
+    footer.extend_from_slice(&(top.len() as u32).to_le_bytes());
     footer.extend_from_slice(&1u64.to_le_bytes());
-    footer.extend_from_slice(&1u32.to_le_bytes());
+    footer.extend_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(&top);
     bytes.extend_from_slice(&section(&footer));
     bytes.extend_from_slice(&MAGIC);
     bytes

@@ -1,27 +1,35 @@
 //! Sorted string tables: immutable files, sorted by key, one entry per key.
 //! Format: docs/ARCHITECTURE.md.
 //!
-//! The sparse index, the last key of each block, and the bloom filter stay in
-//! memory. A read that the filter lets through takes one block from the cache,
-//! or from the file.
+//! The index has two levels. The top one, the last key of each partition, stays
+//! in memory. A partition lists a run of data blocks and carries the bloom
+//! filter of their keys; partitions are kept in memory while the budget of
+//! [`TableMemory`] has room, and past it they come through the block cache like
+//! data blocks. A read that the filter lets through takes one data block.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 
-use crate::bloom::{Builder, Filter};
+use crate::bloom::{self, Builder};
 use crate::wal::{self, KIND_DELETE, KIND_PUT};
 use crate::{BlockCache, Entry, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Options, Result};
 
 /// Last bytes of every table.
 pub const MAGIC: [u8; 8] = *b"ESTRSST1";
-const VERSION: u32 = 1;
-const FOOTER_LEN: usize = 48;
+const VERSION: u32 = 2;
+const FOOTER_LEN: usize = 36;
 const CRC_LEN: usize = 4;
+/// A partition closes once its entries pass this and it lists enough blocks.
+const PARTITION_BYTES: usize = 4 << 10;
+/// Fewer blocks than this per partition would make the top level, which always
+/// stays in memory, nearly as large as the index.
+const PARTITION_BLOCKS: usize = 16;
 
 /// How tables are written and read. One per engine: flush, recovery and
 /// compaction all build their tables with it.
@@ -32,6 +40,7 @@ pub struct TableOptions {
     /// 0 turns the bloom filter off.
     pub bloom_bits_per_key: u8,
     pub cache: Arc<BlockCache>,
+    pub memory: Arc<TableMemory>,
 }
 
 impl From<&Options> for TableOptions {
@@ -40,6 +49,7 @@ impl From<&Options> for TableOptions {
             block_bytes: options.block_bytes,
             bloom_bits_per_key: options.bloom_bits_per_key,
             cache: Arc::new(BlockCache::new(options.block_cache_bytes)),
+            memory: Arc::new(TableMemory::new(options.table_memory_bytes)),
         }
     }
 }
@@ -50,14 +60,52 @@ impl Default for TableOptions {
     }
 }
 
+/// The memory that the indexes and filters of all the tables of an engine may
+/// hold between them.
+#[derive(Debug)]
+pub struct TableMemory {
+    capacity: usize,
+    used: AtomicUsize,
+}
+
+impl TableMemory {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            used: AtomicUsize::new(0),
+        }
+    }
+
+    /// Bytes held now.
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// Takes `bytes` if they fit under the cap.
+    fn reserve(&self, bytes: usize) -> bool {
+        self.used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes)
+                    .filter(|&total| total <= self.capacity)
+            })
+            .is_ok()
+    }
+}
+
 /// A table open for reading.
 #[derive(Debug)]
 pub struct Table {
     path: PathBuf,
     file: File,
-    index: Index,
-    /// `None` if the table has none or the engine has it off.
-    filter: Option<Filter>,
+    /// The partitions, by their last key.
+    top: Index,
+    /// The partitions that are kept in memory, filled as they are used.
+    pinned: Box<[OnceLock<Bytes>]>,
+    /// What this table holds of `memory`.
+    reserved: AtomicUsize,
+    memory: Arc<TableMemory>,
+    /// Whether the filters of the partitions are consulted.
+    filtered: bool,
     cache: Arc<BlockCache>,
     /// What the cache knows this table by.
     id: u64,
@@ -66,21 +114,21 @@ pub struct Table {
     entries: u64,
 }
 
-/// Where each block is and the last key in it. The keys share one buffer: an
-/// allocation per block would cost more than the key.
+/// Where each partition is and the last key in it. The keys share one buffer:
+/// an allocation per partition would cost more than the key.
 #[derive(Debug, Default)]
 struct Index {
     keys: Vec<u8>,
     blocks: Vec<Block>,
 }
 
-/// Where a data block is in its table.
+/// Where a block is in its table.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Block {
+struct Block {
     offset: u64,
     /// With its checksum.
     len: u32,
-    /// Where the last key of the block ends in `Index::keys`.
+    /// Where its last key ends in `Index::keys`.
     key_end: u32,
 }
 
@@ -104,7 +152,7 @@ impl Index {
         &self.keys[start as usize..self.blocks[block].key_end as usize]
     }
 
-    /// The position of the only block that can hold `key`.
+    /// The position of the only partition that can hold `key`.
     fn find(&self, key: &[u8]) -> Option<usize> {
         let (mut low, mut high) = (0, self.blocks.len());
         while low < high {
@@ -117,12 +165,93 @@ impl Index {
         }
         (low < self.blocks.len()).then_some(low)
     }
+
+    /// What the index costs in memory.
+    fn memory(&self) -> usize {
+        self.keys.len() + self.blocks.len() * size_of::<Block>()
+    }
+}
+
+/// A partition read from its bytes: a filter, the entries of the data blocks
+/// and where each entry starts.
+struct Partition<'a> {
+    filter: &'a [u8],
+    entries: &'a [u8],
+    /// One `u32` for each entry.
+    starts: &'a [u8],
+}
+
+/// A data block as a partition lists it.
+struct Listed<'a> {
+    last_key: &'a [u8],
+    offset: u64,
+    len: u32,
+}
+
+impl<'a> Partition<'a> {
+    fn parse(payload: &'a [u8]) -> Option<Self> {
+        let (rest, count) = payload.split_last_chunk::<4>()?;
+        let starts_len = (u32::from_le_bytes(*count) as usize).checked_mul(4)?;
+        let mut input = rest;
+        let filter_len = u32::from_le_bytes(wal::take_array(&mut input)?) as usize;
+        let filter = wal::take(&mut input, filter_len)?;
+        let entries_len = input.len().checked_sub(starts_len)?;
+        let (entries, starts) = input.split_at(entries_len);
+        (starts_len > 0).then_some(Self {
+            filter,
+            entries,
+            starts,
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.starts.len() / 4
+    }
+
+    fn entry(&self, number: usize) -> Option<Listed<'a>> {
+        let start = self.starts.get(4 * number..4 * number + 4)?;
+        let start = u32::from_le_bytes(start.try_into().ok()?) as usize;
+        let mut input = self.entries.get(start..)?;
+        let key_len = usize::from(u16::from_le_bytes(wal::take_array(&mut input)?));
+        if key_len > MAX_KEY_LEN {
+            return None;
+        }
+        Some(Listed {
+            last_key: wal::take(&mut input, key_len)?,
+            offset: u64::from_le_bytes(wal::take_array(&mut input)?),
+            len: u32::from_le_bytes(wal::take_array(&mut input)?),
+        })
+    }
+
+    /// The first data block whose last key is not below `key`.
+    fn find(&self, key: &[u8]) -> Option<Option<Listed<'a>>> {
+        let (mut low, mut high) = (0, self.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.entry(middle)?.last_key < key {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        match low < self.len() {
+            true => self.entry(low).map(Some),
+            false => Some(None),
+        }
+    }
+}
+
+/// What [`Table::lookup`] could do.
+pub(crate) enum Lookup {
+    Found(Option<Entry>),
+    /// Something has to come from the disk, and the caller would not wait.
+    OnDisk,
 }
 
 impl Table {
-    /// Opens a table and loads its index and its filter. Every offset is
-    /// checked here, so that a damaged file is an error and never a wrong
-    /// answer. With the filter off, the one in the file is left there.
+    /// Opens a table and loads the top level of its index. Every offset is
+    /// checked before it is used, so that a damaged file is an error and never
+    /// a wrong answer. With the filter off, the ones in the file are ignored.
     pub fn open(path: &Path, options: &TableOptions) -> Result<Self> {
         let file = File::open(path)?;
         let bytes = file.metadata()?.len();
@@ -132,44 +261,25 @@ impl Table {
         let mut footer = [0; FOOTER_LEN];
         file.read_exact_at(&mut footer, body)?;
         let footer = Footer::decode(&footer).ok_or_else(|| corrupted(path, "bad footer"))?;
-        let index_end = footer.index_offset.checked_add(u64::from(footer.index_len));
-        let filter_end = footer
-            .filter_offset
-            .checked_add(u64::from(footer.filter_len));
-        if index_end != Some(body) || filter_end != Some(footer.index_offset) {
+        if footer.index_offset.checked_add(u64::from(footer.index_len)) != Some(body) {
             return Err(corrupted(path, "sections do not add up to the file"));
         }
 
         let mut section = vec![0; footer.index_len as usize];
         file.read_exact_at(&mut section, footer.index_offset)?;
-        let index = checked(&section)
-            .and_then(|payload| decode_index(payload, footer.filter_offset))
+        let top = checked(&section)
+            .and_then(|payload| decode_top(payload, footer.index_offset))
             .ok_or_else(|| corrupted(path, "bad index"))?;
 
-        let filter = if footer.filter_len > 0 && options.bloom_bits_per_key > 0 {
-            let mut section = vec![0; footer.filter_len as usize];
-            file.read_exact_at(&mut section, footer.filter_offset)?;
-            let filter = checked(&section)
-                .and_then(|payload| Filter::decode(payload, index.blocks.len()))
-                .ok_or_else(|| corrupted(path, "bad filter"))?;
-            Some(filter)
-        } else {
-            None
-        };
-
-        let mut table = Self {
-            path: path.to_owned(),
-            file,
-            index,
-            filter,
-            id: options.cache.table_id(),
-            cache: Arc::clone(&options.cache),
-            smallest: Box::default(),
-            bytes,
-            entries: footer.entries,
-        };
-        // Past the cache, which is for what clients ask for.
-        let first = table.read_payload(table.index.blocks[0])?;
+        let mut table = Self::assemble(path.to_owned(), file, top, options);
+        table.bytes = bytes;
+        table.entries = footer.entries;
+        // Past the cache and the pins, which are for what clients ask for.
+        let first = table.read_payload(table.top.blocks[0])?;
+        let first = Partition::parse(&first)
+            .and_then(|partition| partition.entry(0))
+            .ok_or_else(|| corrupted(path, "bad index partition"))?;
+        let first = table.read_payload(table.data_block(0, &first)?)?;
         table.smallest = next_entry(&mut &first[..])
             .ok_or_else(|| corrupted(path, "bad block"))?
             .0
@@ -177,81 +287,173 @@ impl Table {
         Ok(table)
     }
 
+    /// A table with nothing pinned yet. The top of its index is charged to the
+    /// memory budget even past the cap: there is no reading without it.
+    fn assemble(path: PathBuf, file: File, top: Index, options: &TableOptions) -> Self {
+        let reserved = top.memory();
+        options.memory.used.fetch_add(reserved, Ordering::Relaxed);
+        Self {
+            path,
+            file,
+            pinned: top.blocks.iter().map(|_| OnceLock::new()).collect(),
+            top,
+            reserved: AtomicUsize::new(reserved),
+            memory: Arc::clone(&options.memory),
+            filtered: options.bloom_bits_per_key > 0,
+            id: options.cache.table_id(),
+            cache: Arc::clone(&options.cache),
+            smallest: Box::default(),
+            bytes: 0,
+            entries: 0,
+        }
+    }
+
     /// What this table knows about `key`. `None` means nothing: look further
     /// down.
     pub fn get(&self, key: &[u8]) -> Result<Option<Entry>> {
-        let Some(block) = self.candidate(key) else {
-            return Ok(None);
-        };
-        let payload = match self.cached(block) {
-            Some(payload) => payload,
-            None => self.load(block)?,
-        };
-        self.search(&payload, key)
+        match self.lookup(key, true)? {
+            Lookup::Found(entry) => Ok(entry),
+            // Only without waiting.
+            Lookup::OnDisk => Err(corrupted(&self.path, "read did not finish")),
+        }
     }
 
-    /// The only block that can hold `key`, or `None` if the key range, the
-    /// index or the filter rules the table out. Reads nothing from disk.
-    pub(crate) fn candidate(&self, key: &[u8]) -> Option<Block> {
+    /// [`Table::get`], which without `wait` gives up where it would have to
+    /// read the disk.
+    pub(crate) fn lookup(&self, key: &[u8], wait: bool) -> Result<Lookup> {
         if key < self.smallest() {
-            return None;
+            return Ok(Lookup::Found(None));
         }
-        let position = self.index.find(key)?;
-        if let Some(filter) = &self.filter
-            && !filter.may_contain(position, key)
-        {
+        let Some(number) = self.top.find(key) else {
+            return Ok(Lookup::Found(None));
+        };
+        let Some(payload) = self.partition(number, wait)? else {
+            return Ok(Lookup::OnDisk);
+        };
+        let bad = || corrupted(&self.path, "bad index partition");
+        let partition = Partition::parse(&payload).ok_or_else(bad)?;
+        let filtered = self.filtered && !partition.filter.is_empty();
+        if filtered && !bloom::may_contain(partition.filter, key).ok_or_else(bad)? {
             self.cache.bloom_negative();
-            return None;
+            return Ok(Lookup::Found(None));
         }
-        Some(self.index.blocks[position])
-    }
+        let Some(listed) = partition.find(key).ok_or_else(bad)? else {
+            return Ok(Lookup::Found(None));
+        };
+        let block = self.data_block(number, &listed)?;
+        let Some(payload) = self.cached_block(block, wait)? else {
+            return Ok(Lookup::OnDisk);
+        };
 
-    /// What the block that [`Table::candidate`] chose says about `key`.
-    pub(crate) fn search(&self, payload: &[u8], key: &[u8]) -> Result<Option<Entry>> {
-        let mut input = payload;
+        let mut input = &payload[..];
         while !input.is_empty() {
             let (found, value) =
                 next_entry(&mut input).ok_or_else(|| corrupted(&self.path, "bad entry"))?;
             if found == key {
                 // Copied: a slice would keep the whole block alive, outside
                 // the budget of the cache once it is evicted.
-                return Ok(Some(match value {
+                return Ok(Lookup::Found(Some(match value {
                     Some(value) => Entry::Value(Bytes::copy_from_slice(value)),
                     None => Entry::Tombstone,
-                }));
+                })));
             }
             if found > key {
                 break;
             }
         }
-        if self.filter.is_some() {
+        if filtered {
             self.cache.bloom_false_positive();
         }
-        Ok(None)
+        Ok(Lookup::Found(None))
     }
 
-    /// The entries of a block, if the cache holds them.
-    pub(crate) fn cached(&self, block: Block) -> Option<Bytes> {
-        self.cache.get((self.id, block.offset))
+    /// The data block that a partition lists, if it is where one can be:
+    /// between the partition before and this one.
+    fn data_block(&self, number: usize, listed: &Listed) -> Result<Block> {
+        let start = match number {
+            0 => 0,
+            _ => {
+                let before = self.top.blocks[number - 1];
+                before.offset + u64::from(before.len)
+            }
+        };
+        let end = listed.offset.checked_add(u64::from(listed.len));
+        if listed.offset < start
+            || listed.len as usize <= CRC_LEN
+            || end.is_none_or(|end| end > self.top.blocks[number].offset)
+        {
+            return Err(corrupted(&self.path, "block outside its partition"));
+        }
+        Ok(Block {
+            offset: listed.offset,
+            len: listed.len,
+            key_end: 0,
+        })
     }
 
-    /// The entries of a block, if the page cache holds all of it: the read
-    /// never waits for the disk. `None` means that [`Table::load`] has to.
-    pub(crate) fn resident(&self, block: Block) -> Result<Option<Bytes>> {
+    /// A partition, from memory, or else from the file. It stays pinned if the
+    /// budget has room for it, and in the block cache otherwise.
+    fn partition(&self, number: usize, wait: bool) -> Result<Option<Bytes>> {
+        if let Some(payload) = self.pinned[number].get() {
+            return Ok(Some(payload.clone()));
+        }
+        let block = self.top.blocks[number];
+        let id = (self.id, block.offset);
+        let cached = self.cache.get_partition(id);
+        let found = cached.is_some();
+        let payload = match cached {
+            Some(payload) => payload,
+            None => match self.fetch(block, wait)? {
+                Some(payload) => payload,
+                None => return Ok(None),
+            },
+        };
+        if !self.pin(number, &payload) && !found {
+            self.cache.insert(id, payload.clone());
+        }
+        Ok(Some(payload))
+    }
+
+    /// Keeps a partition in memory, if the budget has room.
+    fn pin(&self, number: usize, payload: &Bytes) -> bool {
+        let bytes = payload.len();
+        if !self.memory.reserve(bytes) {
+            return false;
+        }
+        // Another reader may have pinned it first.
+        if self.pinned[number].set(payload.clone()).is_ok() {
+            self.reserved.fetch_add(bytes, Ordering::Relaxed);
+        } else {
+            self.memory.used.fetch_sub(bytes, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// The entries of a data block, from the cache or from the file.
+    fn cached_block(&self, block: Block, wait: bool) -> Result<Option<Bytes>> {
+        let id = (self.id, block.offset);
+        if let Some(payload) = self.cache.get(id) {
+            return Ok(Some(payload));
+        }
+        let Some(payload) = self.fetch(block, wait)? else {
+            return Ok(None);
+        };
+        self.cache.miss();
+        self.cache.insert(id, payload.clone());
+        Ok(Some(payload))
+    }
+
+    /// A block from the file. Without `wait`, only if the page cache holds all
+    /// of it.
+    fn fetch(&self, block: Block, wait: bool) -> Result<Option<Bytes>> {
+        if wait {
+            return self.read_payload(block).map(Some);
+        }
         let mut bytes = vec![0; block.len as usize];
         if !read_resident(&self.file, &mut bytes, block.offset) {
             return Ok(None);
         }
-        let payload = self.verified(bytes)?;
-        self.cache.insert((self.id, block.offset), payload.clone());
-        Ok(Some(payload))
-    }
-
-    /// The entries of a block, from the file into the cache.
-    pub(crate) fn load(&self, block: Block) -> Result<Bytes> {
-        let payload = self.read_payload(block)?;
-        self.cache.insert((self.id, block.offset), payload.clone());
-        Ok(payload)
+        self.verified(bytes).map(Some)
     }
 
     /// The entries of a block from the file, after its checksum is verified.
@@ -267,6 +469,8 @@ impl Table {
     pub fn iter(&self) -> TableIter<'_> {
         TableIter {
             table: self,
+            next_partition: 0,
+            partition: Bytes::new(),
             next_block: 0,
             block: Bytes::new(),
         }
@@ -286,7 +490,7 @@ impl Table {
     }
 
     pub fn largest(&self) -> &[u8] {
-        self.index.last_key(self.index.blocks.len() - 1)
+        self.top.last_key(self.top.blocks.len() - 1)
     }
 
     /// Size of the file.
@@ -300,23 +504,56 @@ impl Table {
     }
 }
 
+impl Drop for Table {
+    fn drop(&mut self) {
+        let reserved = *self.reserved.get_mut();
+        self.memory.used.fetch_sub(reserved, Ordering::Relaxed);
+    }
+}
+
 /// See [`Table::iter`]. It ends after the first error.
 #[derive(Debug)]
 pub struct TableIter<'a> {
     table: &'a Table,
+    next_partition: usize,
+    /// The partition before `next_partition`, empty before the first one.
+    partition: Bytes,
+    /// The data block of `partition` to read next.
     next_block: usize,
     /// What is left of the current block, without its checksum.
     block: Bytes,
 }
 
 impl TableIter<'_> {
-    fn entry(&mut self) -> Result<(Bytes, Entry)> {
-        if self.block.is_empty() {
-            self.block = self
-                .table
-                .read_payload(self.table.index.blocks[self.next_block])?;
-            self.next_block += 1;
+    /// Reads the next data block. `false` when there is none.
+    fn advance(&mut self) -> Result<bool> {
+        let table = self.table;
+        let bad = || corrupted(&table.path, "bad index partition");
+        let listed = match self.partition.is_empty() {
+            true => 0,
+            false => Partition::parse(&self.partition).ok_or_else(bad)?.len(),
+        };
+        if self.next_block == listed {
+            if self.next_partition == table.top.blocks.len() {
+                return Ok(false);
+            }
+            self.partition = match table.pinned[self.next_partition].get() {
+                Some(payload) => payload.clone(),
+                None => table.read_payload(table.top.blocks[self.next_partition])?,
+            };
+            self.next_partition += 1;
+            self.next_block = 0;
         }
+        let listed = Partition::parse(&self.partition)
+            .and_then(|partition| partition.entry(self.next_block))
+            .ok_or_else(bad)?;
+        let block = table.data_block(self.next_partition - 1, &listed)?;
+        self.block = table.read_payload(block)?;
+        self.next_block += 1;
+        Ok(true)
+    }
+
+    fn entry(&mut self) -> Result<(Bytes, Entry)> {
         let mut input = &self.block[..];
         let (key, value) =
             next_entry(&mut input).ok_or_else(|| corrupted(&self.table.path, "bad entry"))?;
@@ -329,36 +566,56 @@ impl TableIter<'_> {
         let _ = self.block.split_to(used);
         Ok((key, entry))
     }
+
+    /// Nothing more comes out.
+    fn end(&mut self) {
+        self.block.clear();
+        self.partition.clear();
+        self.next_block = 0;
+        self.next_partition = self.table.top.blocks.len();
+    }
 }
 
 impl Iterator for TableIter<'_> {
     type Item = Result<(Bytes, Entry)>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.block.is_empty() && self.next_block == self.table.index.blocks.len() {
-            return None;
+        while self.block.is_empty() {
+            match self.advance() {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => {
+                    self.end();
+                    return Some(Err(error));
+                }
+            }
         }
         let entry = self.entry();
         if entry.is_err() {
-            self.block.clear();
-            self.next_block = self.table.index.blocks.len();
+            self.end();
         }
         Some(entry)
     }
 }
 
 /// Writes a table. Keys must be added in ascending order, and at least one.
+/// It holds one block and one partition at a time, whatever the size of the
+/// table.
 #[derive(Debug)]
 pub struct TableWriter {
     path: PathBuf,
     file: BufWriter<File>,
-    block_bytes: usize,
+    options: TableOptions,
     block: Vec<u8>,
     smallest: Vec<u8>,
     last_key: Vec<u8>,
-    index: Index,
+    /// The entries of the partition being filled, and where each starts.
+    listed: Vec<u8>,
+    starts: Vec<u8>,
     filter: Option<Builder>,
-    cache: Arc<BlockCache>,
+    top: Index,
+    /// The partitions that the budget had room for, by their number.
+    pins: Vec<(usize, Bytes)>,
     offset: u64,
     entries: u64,
 }
@@ -369,13 +626,15 @@ impl TableWriter {
         Ok(Self {
             path: path.to_owned(),
             file: BufWriter::with_capacity(256 << 10, file),
-            block_bytes: options.block_bytes,
+            options: options.clone(),
             block: Vec::new(),
             smallest: Vec::new(),
             last_key: Vec::new(),
-            index: Index::default(),
+            listed: Vec::new(),
+            starts: Vec::new(),
             filter: Builder::new(options.bloom_bits_per_key),
-            cache: Arc::clone(&options.cache),
+            top: Index::default(),
+            pins: Vec::new(),
             offset: 0,
             entries: 0,
         })
@@ -404,22 +663,52 @@ impl TableWriter {
         if let Some(filter) = &mut self.filter {
             filter.add(key);
         }
-        if self.block.len() >= self.block_bytes {
+        if self.block.len() >= self.options.block_bytes {
             self.close_block()?;
+            if self.listed.len() >= PARTITION_BYTES && self.starts.len() / 4 >= PARTITION_BLOCKS {
+                self.close_partition()?;
+            }
         }
         Ok(())
     }
 
     fn close_block(&mut self) -> Result<()> {
         let len = write_section(&mut self.file, &mut self.block)?;
-        self.index
-            .push(&self.last_key, self.offset, len)
-            .ok_or(Error::InvalidOption("table too large for its index"))?;
+        let start = u32::try_from(self.listed.len()).map_err(|_| too_large())?;
+        self.starts.extend_from_slice(&start.to_le_bytes());
+        self.listed
+            .extend_from_slice(&(self.last_key.len() as u16).to_le_bytes());
+        self.listed.extend_from_slice(&self.last_key);
+        self.listed.extend_from_slice(&self.offset.to_le_bytes());
+        self.listed.extend_from_slice(&len.to_le_bytes());
         self.offset += u64::from(len);
         self.block.clear();
+        Ok(())
+    }
+
+    fn close_partition(&mut self) -> Result<()> {
+        let mut section = vec![0; 4];
         if let Some(filter) = &mut self.filter {
-            filter.block_closed(self.index.blocks.len() as u32);
+            filter.finish(&mut section);
         }
+        let filter_len = u32::try_from(section.len() - 4).map_err(|_| too_large())?;
+        section[..4].copy_from_slice(&filter_len.to_le_bytes());
+        section.extend_from_slice(&self.listed);
+        section.extend_from_slice(&self.starts);
+        section.extend_from_slice(&((self.starts.len() / 4) as u32).to_le_bytes());
+
+        let len = write_section(&mut self.file, &mut section)?;
+        section.truncate(section.len() - CRC_LEN);
+        if self.options.memory.reserve(section.len()) {
+            section.shrink_to_fit();
+            self.pins.push((self.top.blocks.len(), section.into()));
+        }
+        self.top
+            .push(&self.last_key, self.offset, len)
+            .ok_or_else(too_large)?;
+        self.offset += u64::from(len);
+        self.listed.clear();
+        self.starts.clear();
         Ok(())
     }
 
@@ -429,23 +718,16 @@ impl TableWriter {
         if !self.block.is_empty() {
             self.close_block()?;
         }
-        if self.index.blocks.is_empty() {
+        if !self.starts.is_empty() {
+            self.close_partition()?;
+        }
+        if self.top.blocks.is_empty() {
             return Err(Error::InvalidOption("a table needs at least one entry"));
         }
 
-        let filter = self
-            .filter
-            .take()
-            .map(|filter| filter.finish(self.index.blocks.len() as u32));
-        let filter_len = match &filter {
-            Some(filter) => write_section(&mut self.file, &mut filter.encode())?,
-            None => 0,
-        };
-        let index_offset = self.offset + u64::from(filter_len);
-
         let mut section = Vec::new();
-        for (number, block) in self.index.blocks.iter().enumerate() {
-            let key = self.index.last_key(number);
+        for (number, block) in self.top.blocks.iter().enumerate() {
+            let key = self.top.last_key(number);
             section.extend_from_slice(&(key.len() as u16).to_le_bytes());
             section.extend_from_slice(key);
             section.extend_from_slice(&block.offset.to_le_bytes());
@@ -453,31 +735,50 @@ impl TableWriter {
         }
         let index_len = write_section(&mut self.file, &mut section)?;
         let footer = Footer {
-            index_offset,
+            index_offset: self.offset,
             index_len,
-            filter_offset: self.offset,
-            filter_len,
             entries: self.entries,
         };
         self.file.write_all(&footer.encode())?;
-        let file = self.file.into_inner().map_err(|error| error.into_error())?;
-        file.sync_all()?;
+        let file = self
+            .file
+            .get_mut()
+            .flush()
+            .and_then(|()| self.file.get_ref().sync_all());
+        file?;
         wal::sync_parent(&self.path)?;
 
-        self.index.keys.shrink_to_fit();
-        self.index.blocks.shrink_to_fit();
-        Ok(Table {
-            file: File::open(&self.path)?,
-            bytes: index_offset + u64::from(index_len) + FOOTER_LEN as u64,
-            path: self.path,
-            index: self.index,
-            filter,
-            id: self.cache.table_id(),
-            cache: self.cache,
-            smallest: self.smallest.into(),
-            entries: self.entries,
-        })
+        self.top.keys.shrink_to_fit();
+        self.top.blocks.shrink_to_fit();
+        let file = File::open(&self.path)?;
+        let top = std::mem::take(&mut self.top);
+        let mut table = Table::assemble(self.path.clone(), file, top, &self.options);
+        table.bytes = self.offset + u64::from(index_len) + FOOTER_LEN as u64;
+        table.smallest = self.smallest.as_slice().into();
+        table.entries = self.entries;
+        for (number, payload) in self.pins.drain(..) {
+            *table.reserved.get_mut() += payload.len();
+            // Each number comes once.
+            let _ = table.pinned[number].set(payload);
+        }
+        Ok(table)
     }
+}
+
+impl Drop for TableWriter {
+    fn drop(&mut self) {
+        // Pins that no table took over, because writing did not finish.
+        for (_, payload) in &self.pins {
+            self.options
+                .memory
+                .used
+                .fetch_sub(payload.len(), Ordering::Relaxed);
+        }
+    }
+}
+
+fn too_large() -> Error {
+    Error::InvalidOption("table too large for its index")
 }
 
 /// Fills `bytes` from `offset` with what is already in memory. False if any of
@@ -533,10 +834,11 @@ fn next_entry<'a>(input: &mut &'a [u8]) -> Option<(&'a [u8], Option<&'a [u8]>)> 
     }
 }
 
-/// `None` unless the blocks cover `0..data_end` with ascending last keys.
-fn decode_index(mut input: &[u8], data_end: u64) -> Option<Index> {
-    let mut index = Index::default();
-    let mut end = 0;
+/// `None` unless the partitions have ascending last keys, do not overlap and
+/// the last one ends at `end`.
+fn decode_top(mut input: &[u8], end: u64) -> Option<Index> {
+    let mut top = Index::default();
+    let mut covered = 0;
     while !input.is_empty() {
         let key_len = usize::from(u16::from_le_bytes(wal::take_array(&mut input)?));
         if key_len > MAX_KEY_LEN {
@@ -545,26 +847,25 @@ fn decode_index(mut input: &[u8], data_end: u64) -> Option<Index> {
         let key = wal::take(&mut input, key_len)?;
         let offset = u64::from_le_bytes(wal::take_array(&mut input)?);
         let len = u32::from_le_bytes(wal::take_array(&mut input)?);
-        let ascending = index.blocks.is_empty() || index.last_key(index.blocks.len() - 1) < key;
-        if offset != end || (len as usize) <= CRC_LEN || !ascending {
+        let ascending = top.blocks.is_empty() || top.last_key(top.blocks.len() - 1) < key;
+        if offset < covered || (len as usize) <= CRC_LEN || !ascending {
             return None;
         }
-        end = offset.checked_add(u64::from(len))?;
-        if end > data_end {
+        covered = offset.checked_add(u64::from(len))?;
+        if covered > end {
             return None;
         }
-        index.push(key, offset, len)?;
+        top.push(key, offset, len)?;
     }
-    index.keys.shrink_to_fit();
-    index.blocks.shrink_to_fit();
-    (end == data_end && !index.blocks.is_empty()).then_some(index)
+    top.keys.shrink_to_fit();
+    top.blocks.shrink_to_fit();
+    (covered == end && !top.blocks.is_empty()).then_some(top)
 }
 
 struct Footer {
+    /// The top level of the index.
     index_offset: u64,
     index_len: u32,
-    filter_offset: u64,
-    filter_len: u32,
     entries: u64,
 }
 
@@ -573,8 +874,6 @@ impl Footer {
         let mut bytes = Vec::with_capacity(FOOTER_LEN);
         bytes.extend_from_slice(&self.index_offset.to_le_bytes());
         bytes.extend_from_slice(&self.index_len.to_le_bytes());
-        bytes.extend_from_slice(&self.filter_offset.to_le_bytes());
-        bytes.extend_from_slice(&self.filter_len.to_le_bytes());
         bytes.extend_from_slice(&self.entries.to_le_bytes());
         bytes.extend_from_slice(&VERSION.to_le_bytes());
         let crc = crc32c::crc32c(&bytes);
@@ -589,8 +888,6 @@ impl Footer {
         let decoded = Self {
             index_offset: u64::from_le_bytes(wal::take_array(input)?),
             index_len: u32::from_le_bytes(wal::take_array(input)?),
-            filter_offset: u64::from_le_bytes(wal::take_array(input)?),
-            filter_len: u32::from_le_bytes(wal::take_array(input)?),
             entries: u64::from_le_bytes(wal::take_array(input)?),
         };
         (u32::from_le_bytes(wal::take_array(input)?) == VERSION).then_some(decoded)
@@ -669,13 +966,45 @@ mod tests {
         assert_eq!(entries, expected);
     }
 
+    /// Enough keys for several partitions, read with all of them pinned, some
+    /// and none.
+    #[test]
+    fn partitions_past_the_memory_cap_are_read_from_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sst");
+        let count = 20_000;
+        write(&path, count);
+        for cap in [0, 16 << 10, 64 << 20] {
+            let options = TableOptions {
+                memory: Arc::new(TableMemory::new(cap)),
+                cache: Arc::new(BlockCache::new(0)),
+                ..options()
+            };
+            let table = Table::open(&path, &options).unwrap();
+            let top = table.top.memory();
+            assert!(table.top.blocks.len() > 4, "{}", table.top.blocks.len());
+            for i in 0..count {
+                assert_eq!(table.get(&key(2 * i)).unwrap(), Some(entry(i)), "{i}");
+                assert_eq!(table.get(&key(2 * i + 1)).unwrap(), None, "{i}");
+                assert!(options.memory.used() <= cap.max(top), "{cap}");
+            }
+            assert_eq!(table.iter().map(Result::unwrap).count(), count as usize);
+            drop(table);
+            assert_eq!(options.memory.used(), 0);
+        }
+    }
+
     #[test]
     fn iter_ends_at_the_first_damaged_block() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.sst");
         let table = write(&path, 200);
         let mut bytes = std::fs::read(&path).unwrap();
-        let second = table.index.blocks[1].offset as usize;
+        let second = {
+            let partition = table.read_payload(table.top.blocks[0]).unwrap();
+            let listed = Partition::parse(&partition).unwrap().entry(1).unwrap();
+            listed.offset as usize
+        };
         bytes[second] ^= 1;
         std::fs::write(&path, bytes).unwrap();
 
