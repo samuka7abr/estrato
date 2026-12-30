@@ -1,8 +1,9 @@
 //! Sorted string tables: immutable files, sorted by key, one entry per key.
 //! Format: docs/ARCHITECTURE.md.
 //!
-//! Only the sparse index, the last key of each block, stays in memory. A read
-//! fetches one block from the file.
+//! The sparse index, the last key of each block, and the bloom filter stay in
+//! memory. A read that the filter lets through takes one block from the cache,
+//! or from the file.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
+use crate::bloom::{Builder, Filter};
 use crate::wal::{self, KIND_DELETE, KIND_PUT};
 use crate::{BlockCache, Entry, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Options, Result};
 
@@ -54,6 +56,11 @@ pub struct Table {
     path: PathBuf,
     file: File,
     index: Index,
+    /// `None` if the table has none or the engine has it off.
+    filter: Option<Filter>,
+    cache: Arc<BlockCache>,
+    /// What the cache knows this table by.
+    id: u64,
     smallest: Box<[u8]>,
     bytes: u64,
     entries: u64,
@@ -96,8 +103,8 @@ impl Index {
         &self.keys[start as usize..self.blocks[block].key_end as usize]
     }
 
-    /// The only block that can hold `key`.
-    fn find(&self, key: &[u8]) -> Option<Block> {
+    /// The position of the only block that can hold `key`.
+    fn find(&self, key: &[u8]) -> Option<usize> {
         let (mut low, mut high) = (0, self.blocks.len());
         while low < high {
             let middle = low + (high - low) / 2;
@@ -107,14 +114,15 @@ impl Index {
                 high = middle;
             }
         }
-        self.blocks.get(low).copied()
+        (low < self.blocks.len()).then_some(low)
     }
 }
 
 impl Table {
-    /// Opens a table and loads its index. Every offset is checked here, so that
-    /// a damaged file is an error and never a wrong answer.
-    pub fn open(path: &Path, _options: &TableOptions) -> Result<Self> {
+    /// Opens a table and loads its index and its filter. Every offset is
+    /// checked here, so that a damaged file is an error and never a wrong
+    /// answer. With the filter off, the one in the file is left there.
+    pub fn open(path: &Path, options: &TableOptions) -> Result<Self> {
         let file = File::open(path)?;
         let bytes = file.metadata()?.len();
         let body = bytes
@@ -137,16 +145,31 @@ impl Table {
             .and_then(|payload| decode_index(payload, footer.filter_offset))
             .ok_or_else(|| corrupted(path, "bad index"))?;
 
+        let filter = if footer.filter_len > 0 && options.bloom_bits_per_key > 0 {
+            let mut section = vec![0; footer.filter_len as usize];
+            file.read_exact_at(&mut section, footer.filter_offset)?;
+            let filter = checked(&section)
+                .and_then(|payload| Filter::decode(payload, index.blocks.len()))
+                .ok_or_else(|| corrupted(path, "bad filter"))?;
+            Some(filter)
+        } else {
+            None
+        };
+
         let mut table = Self {
             path: path.to_owned(),
             file,
             index,
+            filter,
+            id: options.cache.table_id(),
+            cache: Arc::clone(&options.cache),
             smallest: Box::default(),
             bytes,
             entries: footer.entries,
         };
-        let first = table.read_block(table.index.blocks[0])?;
-        table.smallest = next_entry(&mut checked_payload(&first))
+        // Past the cache, which is for what clients ask for.
+        let first = table.read_payload(table.index.blocks[0])?;
+        table.smallest = next_entry(&mut &first[..])
             .ok_or_else(|| corrupted(path, "bad block"))?
             .0
             .into();
@@ -159,16 +182,23 @@ impl Table {
         if key < self.smallest() {
             return Ok(None);
         }
-        let Some(block) = self.index.find(key) else {
+        let Some(position) = self.index.find(key) else {
             return Ok(None);
         };
-        let block = self.read_block(block)?;
-        let mut input = checked_payload(&block);
+        if let Some(filter) = &self.filter
+            && !filter.may_contain(position, key)
+        {
+            self.cache.bloom_negative();
+            return Ok(None);
+        }
+        let block = self.cached_block(self.index.blocks[position])?;
+        let mut input = &block[..];
         while !input.is_empty() {
             let (found, value) =
                 next_entry(&mut input).ok_or_else(|| corrupted(&self.path, "bad entry"))?;
             if found == key {
-                // Copied: a slice would keep the whole block alive.
+                // Copied: a slice would keep the whole block alive, outside
+                // the budget of the cache once it is evicted.
                 return Ok(Some(match value {
                     Some(value) => Entry::Value(Bytes::copy_from_slice(value)),
                     None => Entry::Tombstone,
@@ -178,7 +208,28 @@ impl Table {
                 break;
             }
         }
+        if self.filter.is_some() {
+            self.cache.bloom_false_positive();
+        }
         Ok(None)
+    }
+
+    /// The entries of a block, from the cache or from the file.
+    fn cached_block(&self, block: Block) -> Result<Bytes> {
+        let id = (self.id, block.offset);
+        if let Some(payload) = self.cache.get(id) {
+            return Ok(payload);
+        }
+        let payload = self.read_payload(block)?;
+        self.cache.insert(id, payload.clone());
+        Ok(payload)
+    }
+
+    /// The entries of a block from the file, after its checksum is verified.
+    fn read_payload(&self, block: Block) -> Result<Bytes> {
+        let mut bytes = self.read_block(block)?;
+        bytes.truncate(bytes.len() - CRC_LEN);
+        Ok(bytes.into())
     }
 
     /// Every entry in key order, tombstones included, for compaction. It reads
@@ -233,11 +284,9 @@ pub struct TableIter<'a> {
 impl TableIter<'_> {
     fn entry(&mut self) -> Result<(Bytes, Entry)> {
         if self.block.is_empty() {
-            let mut bytes = self
+            self.block = self
                 .table
-                .read_block(self.table.index.blocks[self.next_block])?;
-            bytes.truncate(bytes.len() - CRC_LEN);
-            self.block = bytes.into();
+                .read_payload(self.table.index.blocks[self.next_block])?;
             self.next_block += 1;
         }
         let mut input = &self.block[..];
@@ -280,6 +329,8 @@ pub struct TableWriter {
     smallest: Vec<u8>,
     last_key: Vec<u8>,
     index: Index,
+    filter: Option<Builder>,
+    cache: Arc<BlockCache>,
     offset: u64,
     entries: u64,
 }
@@ -295,6 +346,8 @@ impl TableWriter {
             smallest: Vec::new(),
             last_key: Vec::new(),
             index: Index::default(),
+            filter: Builder::new(options.bloom_bits_per_key),
+            cache: Arc::clone(&options.cache),
             offset: 0,
             entries: 0,
         })
@@ -320,6 +373,9 @@ impl TableWriter {
         self.last_key.clear();
         self.last_key.extend_from_slice(key);
         self.entries += 1;
+        if let Some(filter) = &mut self.filter {
+            filter.add(key);
+        }
         if self.block.len() >= self.block_bytes {
             self.close_block()?;
         }
@@ -333,6 +389,9 @@ impl TableWriter {
             .ok_or(Error::InvalidOption("table too large for its index"))?;
         self.offset += u64::from(len);
         self.block.clear();
+        if let Some(filter) = &mut self.filter {
+            filter.block_closed(self.index.blocks.len() as u32);
+        }
         Ok(())
     }
 
@@ -346,6 +405,16 @@ impl TableWriter {
             return Err(Error::InvalidOption("a table needs at least one entry"));
         }
 
+        let filter = self
+            .filter
+            .take()
+            .map(|filter| filter.finish(self.index.blocks.len() as u32));
+        let filter_len = match &filter {
+            Some(filter) => write_section(&mut self.file, &mut filter.encode())?,
+            None => 0,
+        };
+        let index_offset = self.offset + u64::from(filter_len);
+
         let mut section = Vec::new();
         for (number, block) in self.index.blocks.iter().enumerate() {
             let key = self.index.last_key(number);
@@ -355,12 +424,11 @@ impl TableWriter {
             section.extend_from_slice(&block.len.to_le_bytes());
         }
         let index_len = write_section(&mut self.file, &mut section)?;
-        // The filter of stage 4 goes between the blocks and the index.
         let footer = Footer {
-            index_offset: self.offset,
+            index_offset,
             index_len,
             filter_offset: self.offset,
-            filter_len: 0,
+            filter_len,
             entries: self.entries,
         };
         self.file.write_all(&footer.encode())?;
@@ -372,9 +440,12 @@ impl TableWriter {
         self.index.blocks.shrink_to_fit();
         Ok(Table {
             file: File::open(&self.path)?,
-            bytes: self.offset + u64::from(index_len) + FOOTER_LEN as u64,
+            bytes: index_offset + u64::from(index_len) + FOOTER_LEN as u64,
             path: self.path,
             index: self.index,
+            filter,
+            id: self.cache.table_id(),
+            cache: self.cache,
             smallest: self.smallest.into(),
             entries: self.entries,
         })
@@ -395,11 +466,6 @@ fn write_section(file: &mut impl Write, section: &mut Vec<u8>) -> Result<u32> {
 fn checked(section: &[u8]) -> Option<&[u8]> {
     let (payload, crc) = section.split_last_chunk::<CRC_LEN>()?;
     (crc32c::crc32c(payload) == u32::from_le_bytes(*crc)).then_some(payload)
-}
-
-/// The entries of a block that [`Table::read_block`] has verified.
-fn checked_payload(block: &[u8]) -> &[u8] {
-    &block[..block.len().saturating_sub(CRC_LEN)]
 }
 
 /// Key and value of the next entry of a block, `None` for a deleted key.

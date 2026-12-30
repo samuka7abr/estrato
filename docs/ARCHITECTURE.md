@@ -62,13 +62,19 @@ file        = data_block+  filter_block  index_block  footer
 data_block  = entry+  crc:u32
 entry       = key_len:u16  key  kind:u8 (1 put, 2 delete)  value_len:u32  value
 index_block = (last_key_len:u16  last_key  offset:u64  len:u32)+  crc:u32
-filter_block= bits  k:u8  crc:u32                                 stage 4
+filter_block= (first_block:u32  lines:u32  line{lines})+  k:u8  crc:u32    line = 64 bytes
 footer      = index_off:u64 index_len:u32 filter_off:u64 filter_len:u32 entries:u64 version:u32 crc:u32 "ESTRSST1"
 ```
 
 Every table of an engine is written and opened with the same `TableOptions` (block size, filter bits, block cache), so flush, recovery and compaction build identical ones. `Table::iter` walks a table in key order straight from the file, for compaction.
 
-A block closes when it passes `block_bytes`, so a large value makes a large block. The `len` of the index counts the block's checksum, `version` is 1 and `filter_len` is 0 until stage 4. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
+A block closes when it passes `block_bytes`, so a large value makes a large block. The `len` of the index counts the block's checksum and `version` is 1. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
+
+#### Bloom filter and block cache
+
+The filter is blocked: all `k` bits of a key are in one 64-byte line, so a probe costs one cache miss. It is cut into segments that follow the data blocks, a new one at the first block that takes a segment to 64 Ki keys; `first_block` is the position in the index of the first block a segment covers. A segment is sized when its keys are in, so writing a table of any size holds at most one segment of hashes. A key hashes to the CRC-32C of its bytes, spread over 64 bits by the splitmix64 mixer: the high half picks the line and the low half the bits. With `bloom_bits_per_key = 0` no filter is written and one already in a file is not loaded (`filter_len` is then 0 or ignored).
+
+The block cache holds verified data blocks up to `block_cache_mb`, shared by all tables and sharded, with second-chance eviction. A value is copied out of its block, so evicting a block frees it. Blocks of tables that are gone age out like any other. `Table::iter`, which compaction uses, reads around the cache.
 
 ### Manifest
 

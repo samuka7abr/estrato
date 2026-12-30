@@ -16,6 +16,7 @@
 //! which only a sparse index stays in memory.
 
 mod batch;
+mod bloom;
 mod cache;
 mod db;
 mod error;
