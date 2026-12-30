@@ -1,0 +1,15 @@
+# Server configuration. Everything that changes a benchmark result is here.
+
+listen = "127.0.0.1:6379"
+metrics_listen = "127.0.0.1:9100"
+data_dir = "data"
+
+memtable_mb = 32
+block_cache_mb = 64
+block_size_kb = 4
+bloom_bits_per_key = 10      # 0 turns the filter off
+fsync = "always"             # or "interval"
+fsync_interval_ms = 100
+compaction_threads = 1
+compaction_trigger = 4       # tables of similar size that start a compaction
+stall_tables = 12            # writes wait for compaction at this many tables

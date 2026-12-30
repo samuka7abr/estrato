@@ -1,0 +1,133 @@
+# Architecture
+
+The contracts shared by all modules. Change one here in the same pull request that changes the code. Goals and targets are in [REQUIREMENTS.md](REQUIREMENTS.md).
+
+## Crates
+
+| Crate | Owns | Depends on |
+| --- | --- | --- |
+| `engine` | WAL, memtable, SSTables, manifest, compaction, cache | no async, no network, no metrics library |
+| `server` | RESP, connections, group commit, `/metrics` | `engine` |
+| `loadgen` | Fixed-rate generator and histograms | nothing of the workspace: it is a RESP client |
+| `crashtest` | `kill -9` cycles and the journal check | `engine` |
+
+## Engine API
+
+`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `put`, `delete`, `sync`, `stats`. All calls block and `Engine` is `Send + Sync`.
+
+- A batch is atomic: one WAL record, applied entirely or not at all.
+- `write` returns after the batch is durable (per `fsync` policy) and visible.
+- `write` returns, for each delete, whether the key existed, so `DEL` needs no separate read.
+- After a failed write or `fsync` the engine answers `Error::Poisoned` to every write. Retrying an `fsync` is not safe.
+- When flush or compaction fall behind, `write` blocks (RF9). Nothing grows without a cap.
+- Keys up to 1 KiB, values up to 1 MiB; empty keys and values are valid.
+
+## Threads
+
+- **Server runtime** (tokio, multi-thread): connections and parsing. Reads call `Engine::get` inline; move them elsewhere only if a profile shows stalls.
+- **Commit thread** (server): the only caller of `write`. Group commit is its queue ([ADR 0002](adr/0002-group-commit.md)).
+- **Engine background threads:** interval `fsync`, flush, compaction.
+
+A reader never waits for an `fsync`: the memtable lock is held only to insert.
+
+## Files
+
+One directory, one counter for file numbers, names of six digits or more: `000001.wal`, `000002.sst`, `MANIFEST`. Integers are little-endian. Checksums are CRC-32C. Creating, renaming or deleting a file is followed by an `fsync` of the directory.
+
+### WAL
+
+```
+file    = "ESTRWAL1" record*
+record  = crc:u32  len:u32  payload[len]        crc covers len and payload
+payload = count:u32  op{count}
+op      = 1  key_len:u16  key  value_len:u32  value      put
+        | 2  key_len:u16  key                            delete
+```
+
+- One record per `write` call. `len` is at most 64 MiB; a writer splits a larger group into several records, which gives up atomicity only above that size.
+- There is one WAL per memtable. It is deleted after the flush of that memtable is in the manifest.
+- **Rotation** syncs the old log before anything is written to the new one, so only the newest log can end torn.
+- **Recovery** replays the logs in number order. In the newest, the first record that is short or fails its checksum ends the log: the file is truncated there and synced before anything is appended. The same damage in an older log is `Error::Corrupted`. A newest file shorter than the header is empty.
+
+### SSTable (sketch, stage 3)
+
+Immutable, sorted by key, one entry per key.
+
+```
+file        = data_block+  filter_block  index_block  footer
+data_block  = entry+  crc:u32
+entry       = key_len:u16  key  kind:u8 (1 put, 2 delete)  value_len:u32  value
+index_block = (last_key_len:u16  last_key  offset:u64  len:u32)+  crc:u32
+filter_block= bits  k:u8  crc:u32                                 stage 4
+footer      = index_off:u64 index_len:u32 filter_off:u64 filter_len:u32 entries:u64 version:u32 crc:u32 "ESTRSST1"
+```
+
+A block closes when it passes `block_bytes`, so a large value makes a large block. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
+
+### Manifest (sketch, stage 3)
+
+The whole list of live tables, rewritten on each change as `MANIFEST.tmp`, synced and renamed over `MANIFEST`.
+
+```
+"ESTRMAN1" next_file:u64 oldest_wal:u64 count:u32 table{count} crc:u32
+table = number:u64 bytes:u64 entries:u64 smallest_len:u16 smallest largest_len:u16 largest
+```
+
+Tables are listed **newest first**, and reads search them in that order. Entries carry no sequence number, so a compaction may only merge tables that are neighbours in this list, its output takes their place, and it may drop tombstones only if it includes the oldest table. Files not listed are leftovers and are deleted on open.
+
+## Configuration
+
+[`estrato.toml`](../estrato.toml) holds everything that changes a benchmark result. Missing keys take the default and unknown keys are an error. `engine::Options` mirrors it; the engine reads no file.
+
+## Protocol
+
+RESP2 arrays of bulk strings, plus inline `PING`. Commands: `GET`, `SET key value`, `DEL key...`, `PING [message]`. Anything else, including `SET` options, gets an error reply and the connection stays open. So does an oversized key or value, which is discarded as it arrives. A stream that is not RESP closes the connection. Replies leave in request order, and a client reads its own writes within a pipeline.
+
+## Metrics
+
+Served at `metrics_listen` on `/metrics`; names are in [`metrics::names`](../crates/server/src/metrics.rs).
+
+| Metric | Type |
+| --- | --- |
+| `estrato_commands_total{command}`, `estrato_command_errors_total{command}` | counter |
+| `estrato_command_duration_seconds{command}` | histogram |
+| `estrato_connections` | gauge |
+| `estrato_group_commit_writes` | histogram |
+| `estrato_resident_memory_bytes{kind="anon"\|"file"}` | gauge, from `/proc/self/status` |
+| `estrato_memtable_bytes{state="active"\|"frozen"}`, `estrato_sstables`, `estrato_sstable_bytes`, `estrato_block_cache_bytes` | gauge |
+| `estrato_wal_{bytes,fsyncs,fsync_seconds}_total` | counter |
+| `estrato_{flushes,flush_bytes,flush_seconds}_total` | counter |
+| `estrato_{compactions,compaction_read_bytes,compaction_written_bytes,compaction_seconds}_total` | counter |
+| `estrato_block_cache_{hits,misses}_total`, `estrato_bloom_{negatives,false_positives}_total` | counter |
+| `estrato_write_stall_seconds_total` | counter |
+
+Those from the engine come from `Engine::stats`, so the engine needs no metrics library.
+
+## Load generator
+
+```
+loadgen load [--addr --keys --value-size --connections --rate --seed --out]
+loadgen run  --scenario a|b|c|absent [--distribution zipfian|uniform --duration --warmup
+             --ramp-step --ramp-every, and the options of load]
+```
+
+- `--rate 0` (default) is closed loop, for maximum throughput. With a rate, latency counts from when each request was due, and requests do not wait for earlier replies.
+- Key `i` is `key:<i, 11 digits>0`; absent keys end in `1` (16 bytes). Values are pseudo-random from the seed.
+- The report is the JSON of [`report.rs`](../crates/loadgen/src/report.rs), schema version 1.
+
+## Results
+
+```
+bench/results/
+  stage-<n>-<cloud|local>.md                    one summary per stage: before and after
+  raw/<cloud|local>/<utc>-<git sha>/
+    env.json                                    versions, kernel, CPU, governor, disk model
+    <db>-<scenario>-run<k>.json                 loadgen report
+    <db>-<scenario>-run<k>.resources.json       cgroup: anon, file, peak, cpu_usec, io bytes
+```
+
+Cloud numbers are provisional and never share a graph with local ones. `make bench` records the machine, disk model included, with every run.
+
+## Unsafe code
+
+Denied for the workspace. An exception is an `#[allow]` on the smallest item, with the reason in a `SAFETY:` comment and the benchmark that justifies it in the pull request.
