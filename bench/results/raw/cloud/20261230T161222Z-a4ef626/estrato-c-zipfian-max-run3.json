@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "scenario": "c",
+  "distribution": "zipfian",
+  "keys": 1000000,
+  "value_size": 512,
+  "connections": 64,
+  "target_rate": 0,
+  "warmup_secs": 0,
+  "duration_secs": 30.000173091,
+  "seed": 42,
+  "started_at_unix": 1798650821,
+  "operations": 9264764,
+  "errors": 0,
+  "misses": 0,
+  "throughput_ops_s": 308823.6848466522,
+  "latency_us": {
+    "p50": 189,
+    "p99": 315,
+    "p999": 413,
+    "max": 2665
+  },
+  "timeline": [
+    {
+      "second": 0,
+      "operations": 317620,
+      "p99_us": 299
+    },
+    {
+      "second": 1,
+      "operations": 314473,
+      "p99_us": 303
+    },
+    {
+      "second": 2,
+      "operations": 313128,
+      "p99_us": 305
+    },
+    {
+      "second": 3,
+      "operations": 308394,
+      "p99_us": 305
+    },
+    {
+      "second": 4,
+      "operations": 303666,
+      "p99_us": 307
+    },
+    {
+      "second": 5,
+      "operations": 300389,
+      "p99_us": 309
+    },
+    {
+      "second": 6,
+      "operations": 303372,
+      "p99_us": 313
+    },
+    {
+      "second": 7,
+      "operations": 304932,
+      "p99_us": 309
+    },
+    {
+      "second": 8,
+      "operations": 307654,
+      "p99_us": 305
+    },
+    {
+      "second": 9,
+      "operations": 322113,
+      "p99_us": 301
+    },
+    {
+      "second": 10,
+      "operations": 324718,
+      "p99_us": 297
+    },
+    {
+      "second": 11,
+      "operations": 327457,
+      "p99_us": 287
+    },
+    {
+      "second": 12,
+      "operations": 311227,
+      "p99_us": 307
+    },
+    {
+      "second": 13,
+      "operations": 317182,
+      "p99_us": 311
+    },
+    {
+      "second": 14,
+      "operations": 302297,
+      "p99_us": 325
+    },
+    {
+      "second": 15,
+      "operations": 299900,
+      "p99_us": 329
+    },
+    {
+      "second": 16,
+      "operations": 300878,
+      "p99_us": 323
+    },
+    {
+      "second": 17,
+      "operations": 290298,
+      "p99_us": 359
+    },
+    {
+      "second": 18,
+      "operations": 296961,
+      "p99_us": 331
+    },
+    {
+      "second": 19,
+      "operations": 324658,
+      "p99_us": 321
+    },
+    {
+      "second": 20,
+      "operations": 312775,
+      "p99_us": 331
+    },
+    {
+      "second": 21,
+      "operations": 314151,
+      "p99_us": 393
+    },
+    {
+      "second": 22,
+      "operations": 304132,
+      "p99_us": 311
+    },
+    {
+      "second": 23,
+      "operations": 305366,
+      "p99_us": 307
+    },
+    {
+      "second": 24,
+      "operations": 302006,
+      "p99_us": 311
+    },
+    {
+      "second": 25,
+      "operations": 301314,
+      "p99_us": 309
+    },
+    {
+      "second": 26,
+      "operations": 305511,
+      "p99_us": 309
+    },
+    {
+      "second": 27,
+      "operations": 315311,
+      "p99_us": 309
+    },
+    {
+      "second": 28,
+      "operations": 306580,
+      "p99_us": 319
+    },
+    {
+      "second": 29,
+      "operations": 306301,
+      "p99_us": 313
+    }
+  ]
+}

@@ -43,4 +43,9 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | Kvrocks keeps its 8 workers | One per core, or one per connection | Two workers made a group commit of two; 64 wrote about 20% more but cost more CPU per operation |
 | 2026-12-30 | The page cache is dropped file by file (`posix_fadvise`) before each start | `drop_caches` | Needs no root; `drop_caches` is also used when allowed |
 | 2026-12-30 | The ramp is one fixed-rate run per step and ends at saturation | One run whose rate grows | A saturated server would pile up a backlog that the next steps cannot drain |
-| 2026-12-30 | Obsolete files are truncated in 4 MiB steps before being unlinked | One `unlink` | On the cloud disk (ext4, `discard`) unlinking a 128 MiB log held every `fsync` for 45 ms |
+| 2026-12-30 | Obsolete logs and tables are truncated in 4 MiB steps before being unlinked | One `unlink` | On the cloud disk (ext4, `discard`) unlinking a 128 MiB log held every `fsync` for 45 ms |
+| 2026-12-30 | Compaction merges everything once the newer tables reach the size of the oldest, and otherwise neighbours of similar size | Tiers only | Without the first rule, overwritten and deleted data in the oldest table stays for ever (RF7) |
+| 2026-12-30 | A merge writes one table, however large | Splitting the output into several | One index per sorted run and a simple list. The price: during a full merge both the old and the new indexes are in memory |
+| 2026-12-30 | One compaction thread; `compaction_threads` other than 1 is refused | Silently ignoring the setting; parallel merges | Not measured as needed, and a setting that does nothing would be in the results |
+| 2026-12-30 | Writes stop at `stall_tables` with no gradual slowdown | Delaying each write near the cap | Simpler; revisit if M5 needs it |
+| 2026-12-30 | A table is synced each MiB while it is written | One `fsync` at the end | A backlog of dirty pages ahead of the log's `fsync` |

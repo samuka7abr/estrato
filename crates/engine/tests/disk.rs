@@ -46,7 +46,13 @@ fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
 #[test]
 fn data_larger_than_the_memtable_is_read_from_tables() {
     let dir = tempfile::tempdir().unwrap();
-    let engine = open(dir.path());
+    // No compaction: one table for each flush, to read through many of them.
+    let options = Options {
+        compaction_trigger: 1000,
+        stall_tables: 1001,
+        ..small()
+    };
+    let engine = Engine::open(dir.path(), options.clone()).unwrap();
     for i in 0..2000 {
         engine.put(key(i), value(i, 0)).unwrap();
     }
@@ -67,7 +73,7 @@ fn data_larger_than_the_memtable_is_read_from_tables() {
     assert_eq!(engine.get(b"zzz").unwrap(), None);
     drop(engine);
 
-    let engine = open(dir.path());
+    let engine = Engine::open(dir.path(), options).unwrap();
     assert_eq!(engine.stats().tables, stats.tables);
     for i in 0..2000 {
         assert_eq!(engine.get(&key(i)).unwrap(), Some(value(i, 0)), "{i}");

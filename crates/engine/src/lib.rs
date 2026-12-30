@@ -13,11 +13,13 @@
 //!
 //! Every write is in the write-ahead log before it is acknowledged, and opening
 //! the store replays it. Full memtables are written to sorted tables on disk, of
-//! which only a sparse index stays in memory.
+//! which only a sparse index stays in memory, and tables of similar size are
+//! merged in the background.
 
 mod batch;
 mod bloom;
 mod cache;
+mod compaction;
 mod db;
 mod error;
 mod log_sync;

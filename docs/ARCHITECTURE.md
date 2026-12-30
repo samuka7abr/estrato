@@ -13,7 +13,7 @@ The contracts shared by all modules. Change one here in the same pull request th
 
 ## Engine API
 
-`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `write_owned(&mut WriteBatch)`, `put`, `delete`, `sync`, `flush`, `stats`. All calls block and `Engine` is `Send + Sync`.
+`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `write_owned(&mut WriteBatch)`, `put`, `delete`, `sync`, `flush`, `wait_idle`, `stats`. All calls block and `Engine` is `Send + Sync`.
 
 - A batch is atomic: one WAL record, applied entirely or not at all.
 - `write` returns after the batch is durable (per `fsync` policy) and visible.
@@ -21,14 +21,14 @@ The contracts shared by all modules. Change one here in the same pull request th
 - A directory has one engine at a time: `open` locks the directory itself (`flock`).
 - `write` returns, for each delete, whether the key existed, so `DEL` needs no separate read.
 - After a failed write or `fsync` the engine answers `Error::Poisoned` to every write. Retrying an `fsync` is not safe.
-- When flush or compaction fall behind, `write` blocks (RF9). Nothing grows without a cap.
+- When flush or compaction fall behind, `write` blocks (RF9): a memtable is not frozen while the previous one waits for its flush or while there are `stall_tables` tables. Nothing grows without a cap.
 - Keys up to 1 KiB, values up to 1 MiB; empty keys and values are valid.
 
 ## Threads
 
 - **Server runtime** (tokio, multi-thread): connections and parsing. Reads call `Engine::get` inline; move them elsewhere only if a profile shows stalls.
 - **Commit thread** (server): the only caller of `write`. Group commit is its queue ([ADR 0002](adr/0002-group-commit.md)).
-- **Engine background threads:** interval `fsync`, flush, compaction.
+- **Engine background threads:** interval `fsync`, flush, compaction (one).
 
 A reader never waits for an `fsync`, and never holds a lock while it reads the disk: it takes the frozen memtable and the list of tables and lets go.
 
@@ -86,6 +86,16 @@ table = number:u64 bytes:u64 entries:u64 smallest_len:u16 smallest largest_len:u
 ```
 
 Tables are listed **newest first**, and reads search them in that order. Entries carry no sequence number, so a compaction may only merge tables that are neighbours in this list, its output takes their place, and it may drop tombstones only if it includes the oldest table. Tables not listed and logs below `oldest_wal` are leftovers and are deleted on open. A new store writes an empty manifest before anything else, so tables without a manifest are corruption and are not deleted.
+
+### Compaction
+
+Size-tiered ([ADR 0001](adr/0001-size-tiered-lsm.md)). The compaction thread looks at the list after each flush and merges for as long as one of these holds, with `count` the number of tables:
+
+1. `count >= compaction_trigger` and the newer tables together are at least as large as the oldest: everything is merged.
+2. Otherwise, the newest run of at least `compaction_trigger` neighbours in which none is more than twice the largest before it.
+3. Otherwise, when `count >= stall_tables - 1`, the newest `count - compaction_trigger + 2`, so that a stalled write always gets room.
+
+A merge keeps the newest version of each key and, if the oldest table is among the inputs, drops the tombstones. The output is one table, synced each MiB while it is written so that it never piles up in front of an `fsync` of the log. It takes the place of its inputs in a new manifest, and the inputs are deleted once the last read that started before has finished with them. A crash at any point leaves either the inputs or the output listed; `open` deletes the other. Closing the engine gives up the merge under way. A failed merge poisons the engine like a failed flush.
 
 ## Configuration
 
