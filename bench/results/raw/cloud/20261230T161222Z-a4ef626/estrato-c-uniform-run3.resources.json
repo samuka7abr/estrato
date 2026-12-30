@@ -1,0 +1,446 @@
+{
+ "source": "proc",
+ "cpu_usec": 12380000,
+ "cpu_usec_per_op": 10.316666666666666,
+ "anon_max": 694276096,
+ "file_max": 3612672,
+ "memory_peak": 697888768,
+ "write_bytes": 0,
+ "thermal_throttle_events": 0,
+ "samples": [
+  {
+   "second": 0,
+   "anon": 694239232,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 1,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 2,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 3,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 4,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 5,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 6,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 7,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 8,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 9,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 10,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 11,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 12,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 13,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 14,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 15,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 16,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 17,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 18,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 19,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 20,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 21,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 22,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 23,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 24,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 25,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 26,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 27,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 28,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 29,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 30,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 31,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 32,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 33,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 34,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 35,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 36,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 37,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 38,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 39,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 40,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 41,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 42,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 43,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 44,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 45,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 46,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 47,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 48,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 49,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 50,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 51,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 52,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 53,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 54,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 55,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 56,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 57,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 58,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 59,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 60,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 60,
+   "anon": 694276096,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  }
+ ]
+}

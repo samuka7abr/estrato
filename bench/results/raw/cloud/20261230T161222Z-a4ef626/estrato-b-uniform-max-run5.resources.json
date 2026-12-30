@@ -1,0 +1,236 @@
+{
+ "source": "proc",
+ "cpu_usec": 55350000,
+ "cpu_usec_per_op": 8.442971199782054,
+ "anon_max": 693489664,
+ "file_max": 3612672,
+ "memory_peak": 696942592,
+ "write_bytes": 501977088,
+ "thermal_throttle_events": 0,
+ "samples": [
+  {
+   "second": 0,
+   "anon": 693276672,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 1,
+   "anon": 693477376,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 2,
+   "anon": 693481472,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 3,
+   "anon": 693481472,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 4,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 5,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 6,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 7,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 8,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 9,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 10,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 11,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 12,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 13,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 14,
+   "anon": 693485568,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 15,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 16,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 17,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 18,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 19,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 20,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 21,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 22,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 23,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 24,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 25,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 26,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 27,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 28,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 29,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 30,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 30,
+   "anon": 693489664,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  }
+ ]
+}

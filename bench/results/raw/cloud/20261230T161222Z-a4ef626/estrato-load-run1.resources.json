@@ -1,0 +1,103 @@
+{
+ "source": "proc",
+ "cpu_usec": 10740000,
+ "cpu_usec_per_op": 10.74,
+ "anon_max": 660598784,
+ "file_max": 3612672,
+ "memory_peak": 664211456,
+ "write_bytes": 666189824,
+ "thermal_throttle_events": 0,
+ "samples": [
+  {
+   "second": 0,
+   "anon": 327680,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 1,
+   "anon": 55255040,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 2,
+   "anon": 118734848,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 3,
+   "anon": 175919104,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 4,
+   "anon": 235057152,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 5,
+   "anon": 293666816,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 6,
+   "anon": 341614592,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 7,
+   "anon": 391626752,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 8,
+   "anon": 456634368,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 9,
+   "anon": 510451712,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 10,
+   "anon": 572116992,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 11,
+   "anon": 625053696,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 12,
+   "anon": 660598784,
+   "file": 3612672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  }
+ ]
+}

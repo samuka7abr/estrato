@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="258" font-family="sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="10" y="22" font-size="15" font-weight="bold">Maximum throughput, ops/s</text>
+<text x="172" y="53" text-anchor="end">load-1-connection</text>
+<rect x="180" y="40" width="5.3" height="18" fill="#3b6ea8"/>
+<line x1="185.3" x2="185.3" y1="49" y2="49" stroke="#111" stroke-width="2"/>
+<text x="191.3" y="53">3,580.9</text>
+<text x="172" y="79" text-anchor="end">load</text>
+<rect x="180" y="66" width="128.4" height="18" fill="#3b6ea8"/>
+<line x1="308.4" x2="308.4" y1="75" y2="75" stroke="#111" stroke-width="2"/>
+<text x="314.4" y="79">86,166.4</text>
+<text x="172" y="105" text-anchor="end">a-zipfian-max</text>
+<rect x="180" y="92" width="239.2" height="18" fill="#3b6ea8"/>
+<line x1="415.3" x2="423.6" y1="101" y2="101" stroke="#111" stroke-width="2"/>
+<text x="429.6" y="105">160,527.9</text>
+<text x="172" y="131" text-anchor="end">a-uniform-max</text>
+<rect x="180" y="118" width="191.6" height="18" fill="#3b6ea8"/>
+<line x1="367.6" x2="377.4" y1="127" y2="127" stroke="#111" stroke-width="2"/>
+<text x="383.4" y="131">128,574.2</text>
+<text x="172" y="157" text-anchor="end">b-zipfian-max</text>
+<rect x="180" y="144" width="325.7" height="18" fill="#3b6ea8"/>
+<line x1="492.2" x2="527.4" y1="153" y2="153" stroke="#111" stroke-width="2"/>
+<text x="533.4" y="157">218,549.8</text>
+<text x="172" y="183" text-anchor="end">b-uniform-max</text>
+<rect x="180" y="170" width="329.0" height="18" fill="#3b6ea8"/>
+<line x1="504.9" x2="535.0" y1="179" y2="179" stroke="#111" stroke-width="2"/>
+<text x="541.0" y="183">220,759.7</text>
+<text x="172" y="209" text-anchor="end">c-zipfian-max</text>
+<rect x="180" y="196" width="462.4" height="18" fill="#3b6ea8"/>
+<line x1="632.5" x2="653.0" y1="205" y2="205" stroke="#111" stroke-width="2"/>
+<text x="659.0" y="209">310,232.1</text>
+<text x="172" y="235" text-anchor="end">c-uniform-max</text>
+<rect x="180" y="222" width="460.7" height="18" fill="#3b6ea8"/>
+<line x1="628.3" x2="660.0" y1="231" y2="231" stroke="#111" stroke-width="2"/>
+<text x="666.0" y="235">309,097.4</text>
+</svg>
