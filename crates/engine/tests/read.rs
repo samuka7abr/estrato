@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use estrato_engine::{Engine, Options, Stats};
+use estrato_engine::{Engine, Options, Read, Stats};
 use proptest::prelude::*;
 
 fn options(block_cache_bytes: usize, bloom_bits_per_key: u8) -> Options {
@@ -110,6 +110,72 @@ fn without_a_filter_every_absent_key_reads_a_block() {
     assert!(block_reads(stats) > 1900, "{stats:?}");
 }
 
+/// What `read` answers, finishing on the disk if it has to.
+fn read(engine: &Engine, key: &[u8]) -> Option<Bytes> {
+    match engine.read(key).unwrap() {
+        Read::Ready(value) => value,
+        Read::Disk(rest) => rest.wait().unwrap(),
+    }
+}
+
+/// Drops the files of `dir` from the page cache. They are synced, so the next
+/// read of each comes from the disk.
+fn evict(dir: &std::path::Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let file = std::fs::File::open(entry.unwrap().path()).unwrap();
+        rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
+    }
+}
+
+/// On a disk filesystem, not in `/tmp`, which may be memory.
+#[test]
+fn a_read_that_needs_the_disk_says_so_and_finishes_there() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let engine = Engine::open(dir.path(), options(0, 10)).unwrap();
+    for i in 0..2000 {
+        engine.put(key(i), value(i)).unwrap();
+    }
+    engine.flush().unwrap();
+    engine.wait_idle().unwrap();
+
+    let mut from_disk = 0;
+    for i in (0..2000).step_by(97) {
+        evict(dir.path());
+        match engine.read(&key(i)).unwrap() {
+            Read::Ready(found) => assert_eq!(found, Some(value(i)), "{i}"),
+            Read::Disk(rest) => {
+                from_disk += 1;
+                assert_eq!(rest.wait().unwrap(), Some(value(i)), "{i}");
+            }
+        }
+        // Now it is in the page cache.
+        assert!(
+            matches!(engine.read(&key(i)).unwrap(), Read::Ready(Some(found)) if found == value(i))
+        );
+    }
+    assert!(from_disk > 0);
+}
+
+/// A read that was started holds its tables, so compaction cannot take their
+/// files away from under it.
+#[test]
+fn a_read_left_for_later_answers_as_of_its_start() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let engine = Engine::open(dir.path(), options(0, 10)).unwrap();
+    engine.put(key(1), value(1)).unwrap();
+    engine.flush().unwrap();
+    evict(dir.path());
+    let started = engine.read(&key(1)).unwrap();
+    engine.put(key(1), value(2)).unwrap();
+    engine.flush().unwrap();
+    let found = match started {
+        Read::Ready(found) => found,
+        Read::Disk(rest) => rest.wait().unwrap(),
+    };
+    assert_eq!(found, Some(value(1)));
+    assert_eq!(read(&engine, &key(1)), Some(value(2)));
+}
+
 /// The filter can be turned on and off over the same data, which is how the
 /// absent key scenario compares the two.
 #[test]
@@ -152,6 +218,7 @@ proptest! {
                 }
             }
             prop_assert_eq!(engine.get(&key).unwrap(), model.get(&key).cloned());
+            prop_assert_eq!(read(&engine, &key), model.get(&key).cloned());
             if number % 251 == 250 {
                 drop(engine);
                 engine = Engine::open(dir.path(), options.clone()).unwrap();
@@ -159,6 +226,7 @@ proptest! {
         }
         for i in 0..300 {
             prop_assert_eq!(engine.get(&key(i)).unwrap(), model.get(&key(i)).cloned());
+            prop_assert_eq!(read(&engine, &key(i)), model.get(&key(i)).cloned());
         }
     }
 }

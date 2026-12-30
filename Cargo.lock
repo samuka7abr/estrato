@@ -295,6 +295,7 @@ dependencies = [
  "bytes",
  "crc32c",
  "proptest",
+ "rustix",
  "tempfile",
  "thiserror",
 ]

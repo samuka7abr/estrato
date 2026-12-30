@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::{BufMut, Bytes, BytesMut};
-use estrato_engine::{Engine, WriteBatch};
+use estrato_engine::{Engine, Read, WriteBatch};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, watch};
@@ -178,7 +178,7 @@ impl Connection {
                 if self.writes.ops().iter().any(|op| op.key() == &key) {
                     self.commit().await?;
                 }
-                let (reply, ok) = match self.shared.engine.get(&key) {
+                let (reply, ok) = match self.read(&key).await? {
                     Ok(value) => (Reply::Bulk(value), true),
                     Err(error) => {
                         eprintln!("estrato: read failed: {error}");
@@ -211,6 +211,18 @@ impl Connection {
             self.commit().await?;
         }
         Ok(())
+    }
+
+    /// What needs the disk is read on a thread that may block, so that one
+    /// client waiting for it does not hold up the others of this worker.
+    async fn read(&self, key: &[u8]) -> io::Result<estrato_engine::Result<Option<Bytes>>> {
+        Ok(match self.shared.engine.read(key) {
+            Ok(Read::Ready(value)) => Ok(value),
+            Ok(Read::Disk(rest)) => tokio::task::spawn_blocking(move || rest.wait())
+                .await
+                .map_err(io::Error::other)?,
+            Err(error) => Err(error),
+        })
     }
 
     /// Sends a reply, or queues it behind the writes that came before it.

@@ -22,8 +22,8 @@ use bytes::Bytes;
 
 use crate::log_sync::{LogSync, Syncer};
 use crate::manifest::Manifest;
-use crate::sstable::TableOptions;
-use crate::tree::{self, Tree, log_path, numbered};
+use crate::sstable::{Block, TableOptions};
+use crate::tree::{self, Probe, Tables, Tree, log_path, numbered, search_tables};
 use crate::wal::{self, Position, Wal};
 use crate::{Entry, Error, FsyncPolicy, Memtable, Op, Options, Result, Stats, WriteBatch};
 
@@ -52,6 +52,37 @@ pub struct Engine {
     stall_nanos: AtomicU64,
     /// Locked, so that no second engine writes to the same directory.
     _directory: File,
+}
+
+/// What [`Engine::read`] could do without waiting for the disk.
+#[derive(Debug)]
+pub enum Read {
+    Ready(Option<Bytes>),
+    Disk(DiskRead),
+}
+
+/// A read that needs the disk. It holds the tables of the instant it started,
+/// whose files compaction keeps until it is dropped.
+#[derive(Debug)]
+pub struct DiskRead {
+    key: Box<[u8]>,
+    tables: Tables,
+    /// The table and the block to read first.
+    at: usize,
+    block: Block,
+}
+
+impl DiskRead {
+    /// Finishes the read. It blocks.
+    pub fn wait(self) -> Result<Option<Bytes>> {
+        let table = &self.tables[self.at].table;
+        let payload = table.load(self.block)?;
+        let entry = match table.search(&payload, &self.key)? {
+            Some(entry) => Some(entry),
+            None => search_tables(&self.tables[self.at + 1..], &self.key)?,
+        };
+        Ok(value_of(entry))
+    }
 }
 
 /// The log being written.
@@ -161,9 +192,22 @@ impl Engine {
 
     /// Latest value of `key`, or `None` if it was never written or was deleted.
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        Ok(match self.tree.lookup(key)? {
-            Some(Entry::Value(value)) => Some(value),
-            Some(Entry::Tombstone) | None => None,
+        Ok(value_of(self.tree.lookup(key)?))
+    }
+
+    /// [`Engine::get`] for a caller that must not wait for the disk: it answers
+    /// from the memtables, the block cache and the page cache, and otherwise
+    /// hands back the rest of the read, to be finished on a thread that can
+    /// block. The answer is the same as `get` would have given at this call.
+    pub fn read(&self, key: &[u8]) -> Result<Read> {
+        Ok(match self.tree.probe(key)? {
+            Probe::Found(entry) => Read::Ready(value_of(entry)),
+            Probe::Disk { tables, at, block } => Read::Disk(DiskRead {
+                key: key.into(),
+                tables,
+                at,
+                block,
+            }),
         })
     }
 
@@ -439,6 +483,13 @@ fn first_manifest(dir: &Path) -> Result<Manifest> {
     };
     manifest.store(dir)?;
     Ok(manifest)
+}
+
+fn value_of(entry: Option<Entry>) -> Option<Bytes> {
+    match entry {
+        Some(Entry::Value(value)) => Some(value),
+        Some(Entry::Tombstone) | None => None,
+    }
 }
 
 fn apply(table: &mut Memtable, op: Op) {
