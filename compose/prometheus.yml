@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 2s
+
+scrape_configs:
+  - job_name: estrato
+    static_configs:
+      - targets: ["estrato:9100"]
