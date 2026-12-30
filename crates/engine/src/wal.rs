@@ -1,7 +1,8 @@
 //! Write-ahead log. Format and recovery rules: docs/ARCHITECTURE.md.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use bytes::Bytes;
@@ -168,31 +169,102 @@ pub fn replay(path: &Path, position: Position, mut apply: impl FnMut(Op)) -> Res
     if len >= MAGIC.len() as u64 {
         let mut magic = [0; MAGIC.len()];
         reader.read_exact(&mut magic)?;
-        if magic != MAGIC {
-            return Err(corrupted(path, "not a write-ahead log"));
-        }
-        valid = MAGIC.len() as u64;
+        // A crash inside `Wal::create` can leave the length of the header and
+        // none of its bytes. Nothing was acknowledged from such a log.
+        let unwritten = len == MAGIC.len() as u64 && magic == [0; MAGIC.len()];
+        if !unwritten {
+            if magic != MAGIC {
+                return Err(corrupted(path, "not a write-ahead log"));
+            }
+            valid = MAGIC.len() as u64;
 
-        let mut payload = Vec::new();
-        while read_record(&mut reader, len - valid, &mut payload)? {
-            decode(&payload, &mut apply)
-                .ok_or_else(|| corrupted(path, "record with a valid checksum and a bad payload"))?;
-            valid += (RECORD_HEADER + payload.len()) as u64;
-        }
-        if valid == len {
-            return Ok(());
+            let mut payload = Vec::new();
+            while read_record(&mut reader, len - valid, &mut payload)? {
+                decode(&payload, &mut apply).ok_or_else(|| {
+                    corrupted(path, "record with a valid checksum and a bad payload")
+                })?;
+                valid += (RECORD_HEADER + payload.len()) as u64;
+            }
+            if valid == len {
+                return Ok(());
+            }
         }
     }
 
     match position {
         Position::Sealed => Err(corrupted(path, "damaged record in a sealed log")),
         Position::Newest => {
+            // A write cut short leaves nothing whole after it. Records that
+            // follow the damage were acknowledged: dropping them is not ours
+            // to decide.
+            if valid > 0 && records_follow(path, valid + 1, len)? {
+                return Err(corrupted(
+                    path,
+                    "damaged record followed by whole ones, not a torn tail",
+                ));
+            }
             let file = OpenOptions::new().write(true).open(path)?;
             file.set_len(valid)?;
             file.sync_all()?;
             Ok(())
         }
     }
+}
+
+/// Whether records that were fully written start at or after `from`: two in a
+/// row, or one that ends the file. One alone could be bytes of a value that was
+/// cut, which happens to look like a record.
+fn records_follow(path: &Path, from: u64, len: u64) -> io::Result<bool> {
+    /// Bytes of a record needed to tell whether it is worth reading.
+    const PEEK: usize = RECORD_HEADER + 7;
+    let file = File::open(path)?;
+    let mut window = vec![0; 64 << 10];
+    let mut payload = Vec::new();
+    let mut start = from;
+    while start + PEEK as u64 <= len {
+        let read = window.len().min((len - start) as usize);
+        file.read_exact_at(&mut window[..read], start)?;
+        for (at, peek) in window[..read].windows(PEEK).enumerate() {
+            let at = start + at as u64;
+            if plausible(peek, len - at) && whole_from(&file, at, len, &mut payload)? {
+                return Ok(true);
+            }
+        }
+        start += (read - PEEK + 1) as u64;
+    }
+    Ok(false)
+}
+
+/// Cheap checks of the first bytes of a record, which nearly no other bytes
+/// pass, before its checksum is computed.
+fn plausible(peek: &[u8], remaining: u64) -> bool {
+    let mut input = &peek[4..];
+    let (Some(size), Some(count), Some([kind]), Some(key_len)) = (
+        take_array(&mut input).map(u32::from_le_bytes),
+        take_array(&mut input).map(u32::from_le_bytes),
+        take_array(&mut input),
+        take_array(&mut input).map(u16::from_le_bytes),
+    ) else {
+        return false;
+    };
+    let size = size as usize;
+    size <= MAX_RECORD_LEN
+        && (RECORD_HEADER + size) as u64 <= remaining
+        // Count, then at least a tag and a key length per operation.
+        && count >= 1
+        && size >= 4 + 3 * count as usize
+        && (kind == KIND_PUT || kind == KIND_DELETE)
+        && usize::from(key_len) <= MAX_KEY_LEN
+}
+
+fn whole_from(file: &File, at: u64, len: u64, payload: &mut Vec<u8>) -> io::Result<bool> {
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(at))?;
+    if !read_record(&mut reader, len - at, payload)? {
+        return Ok(false);
+    }
+    let next = at + (RECORD_HEADER + payload.len()) as u64;
+    Ok(next == len || read_record(&mut reader, len - next, payload)?)
 }
 
 /// Reads the next record into `payload`. `false` means that the `remaining`

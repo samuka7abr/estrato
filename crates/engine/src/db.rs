@@ -76,9 +76,8 @@ impl Engine {
     pub fn open(dir: impl AsRef<Path>, options: Options) -> Result<Self> {
         options.validate()?;
         let dir = dir.as_ref();
-        fs::create_dir_all(dir)?;
+        create_dir_durably(dir)?;
         let directory = lock(dir)?;
-        wal::sync_parent(dir)?;
 
         let manifest = match Manifest::load(dir)? {
             Some(manifest) => manifest,
@@ -131,7 +130,10 @@ impl Engine {
 
         let syncer = match options.fsync {
             FsyncPolicy::Always => None,
-            FsyncPolicy::Interval(every) => Some(Syncer::start(log, every)?),
+            FsyncPolicy::Interval(every) => {
+                let failed = Arc::clone(&tree);
+                Some(Syncer::start(log, every, move |error| failed.fail(error))?)
+            }
         };
         let (jobs, queue) = mpsc::channel();
         let flushes = Arc::clone(&tree);
@@ -327,8 +329,10 @@ impl Engine {
             let waited = flush.unwrap_or_default() + compaction.unwrap_or_default();
             self.stall_nanos
                 .fetch_add(waited.as_nanos() as u64, Ordering::Relaxed);
-            self.tree.healthy()?;
         }
+        // Checked with the flush thread idle: a memtable whose flush failed
+        // must not be replaced, even if it failed before anyone waited.
+        self.tree.healthy()?;
         self.freeze(writer)
     }
 
@@ -401,6 +405,23 @@ impl Drop for Engine {
             let _ = self.tree.log.sync();
         }
     }
+}
+
+/// `create_dir_all`, and the entry of every directory it made synced in its
+/// parent, so that a power failure cannot take the store away with one of them.
+/// The entry of `dir` itself is synced even if it was there.
+fn create_dir_durably(dir: &Path) -> io::Result<()> {
+    let missing: Vec<&Path> = dir
+        .ancestors()
+        .skip(1)
+        .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
+        .collect();
+    fs::create_dir_all(dir)?;
+    wal::sync_parent(dir)?;
+    for created in missing {
+        wal::sync_parent(created)?;
+    }
+    Ok(())
 }
 
 /// A new store has an empty manifest before it has any table, so that a lost
@@ -481,6 +502,54 @@ mod tests {
         batch.delete("k").unwrap();
         batch.delete("k").unwrap();
         assert_eq!(engine.write(&batch).unwrap(), [false, true, false]);
+    }
+
+    /// A compaction that was running when a flush failed to write the manifest
+    /// must not write it afterwards: it would say that the log of that flush is
+    /// no longer needed.
+    #[test]
+    fn nothing_publishes_a_manifest_after_a_flush_failed_to() {
+        let (dir, engine) = open();
+        engine.put("acknowledged", "1").unwrap();
+        // The new manifest cannot be created: a directory has its name.
+        let in_the_way = dir.path().join(crate::manifest::TEMPORARY);
+        fs::create_dir(&in_the_way).unwrap();
+        assert!(matches!(engine.flush(), Err(Error::Io(_))));
+        fs::remove_dir(&in_the_way).unwrap();
+
+        // What a compaction does when its merge is done.
+        let late = engine.tree.install(None, |tables| tables.to_vec());
+        assert!(matches!(late, Err(Error::Poisoned)));
+        assert!(matches!(engine.put("after", "2"), Err(Error::Poisoned)));
+        // The log is sound: what `interval` acknowledged can still be synced.
+        engine.sync().unwrap();
+
+        drop(engine);
+        let engine = Engine::open(dir.path(), Options::default()).unwrap();
+        assert_eq!(engine.get(b"acknowledged").unwrap(), Some("1".into()));
+    }
+
+    /// A failure in the background leaves the log able to sync what was
+    /// acknowledged before it, and keeps its own cause.
+    #[test]
+    fn a_background_failure_stops_writes_and_not_the_sync_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            fsync: FsyncPolicy::Interval(std::time::Duration::from_secs(3600)),
+            ..Options::default()
+        };
+        let engine = Engine::open(dir.path(), options).unwrap();
+        engine.put("acknowledged", "1").unwrap();
+        engine.tree.fail(Error::InvalidOption("the disk said no"));
+        engine.tree.fail(Error::Poisoned);
+
+        engine.sync().unwrap();
+        assert_eq!(engine.stats().wal_fsyncs_total, 1);
+        assert!(matches!(
+            engine.put("after", "2"),
+            Err(Error::InvalidOption("the disk said no"))
+        ));
+        assert!(matches!(engine.put("after", "2"), Err(Error::Poisoned)));
     }
 
     #[test]

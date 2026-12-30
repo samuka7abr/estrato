@@ -49,3 +49,5 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | One compaction thread; `compaction_threads` other than 1 is refused | Silently ignoring the setting; parallel merges | Not measured as needed, and a setting that does nothing would be in the results |
 | 2026-12-30 | Writes stop at `stall_tables` with no gradual slowdown | Delaying each write near the cap | Simpler; revisit if M5 needs it |
 | 2026-12-30 | A table is synced each MiB while it is written | One `fsync` at the end | A backlog of dirty pages ahead of the log's `fsync` |
+| 2026-12-30 | A damaged record with whole records after it refuses to open | Truncating there, as for a torn tail | It would silently drop acknowledged writes. The price: after a power failure in `interval` mode the disk may keep later pages and not earlier ones, and then the log has to be cut by hand |
+| 2026-12-30 | A damaged table block still stops all writes | Stopping compaction only, or setting the table aside | Fail stop is simple and loses nothing; carrying on would need a cap on tables without compaction |
