@@ -28,7 +28,10 @@ pub enum Command {
     /// What `redis-cli --pipe` ends with.
     Echo(Bytes),
     Get(Bytes),
-    Set { key: Bytes, value: Bytes },
+    Set {
+        key: Bytes,
+        value: Bytes,
+    },
     Del(Vec<Bytes>),
 }
 

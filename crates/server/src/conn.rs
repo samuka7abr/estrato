@@ -97,7 +97,10 @@ impl Input {
             return true;
         };
         let needed = (over >> 20) + 1;
-        let held = self.room.as_ref().map_or(0, OwnedSemaphorePermit::num_permits);
+        let held = self
+            .room
+            .as_ref()
+            .map_or(0, OwnedSemaphorePermit::num_permits);
         if needed <= held {
             return true;
         }
