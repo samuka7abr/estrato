@@ -60,23 +60,27 @@ op      = 1  key_len:u16  key  value_len:u32  value      put
 Immutable, sorted by key, one entry per key.
 
 ```
-file        = data_block+  filter_block  index_block  footer
+file        = (data_block+  partition)+  top_index  footer
 data_block  = entry+  crc:u32
 entry       = key_len:u16  key  kind:u8 (1 put, 2 delete)  value_len:u32  value
-index_block = (last_key_len:u16  last_key  offset:u64  len:u32)+  crc:u32
-filter_block= (first_block:u32  lines:u32  line{lines})+  k:u8  crc:u32    line = 64 bytes
-footer      = index_off:u64 index_len:u32 filter_off:u64 filter_len:u32 entries:u64 version:u32 crc:u32 "ESTRSST1"
+partition   = filter_len:u32  filter  listed{n}  start:u32{n}  n:u32  crc:u32
+filter      = line{lines}  k:u8                                    line = 64 bytes
+listed      = last_key_len:u16  last_key  offset:u64  len:u32      one per data block
+top_index   = (last_key_len:u16  last_key  offset:u64  len:u32)+  crc:u32    one per partition
+footer      = top_off:u64 top_len:u32 entries:u64 version:u32 crc:u32 "ESTRSST1"
 ```
 
-Every table of an engine is written and opened with the same `TableOptions` (block size, filter bits, block cache), so flush, recovery and compaction build identical ones. `Table::iter` walks a table in key order straight from the file, for compaction.
+Every table of an engine is written and opened with the same `TableOptions` (block size, filter bits, block cache, table memory), so flush, recovery and compaction build identical ones. `Table::iter` walks a table in key order straight from the file, for compaction.
 
-A block closes when it passes `block_bytes`, so a large value makes a large block. The `len` of the index counts the block's checksum and `version` is 1. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
+A block closes when it passes `block_bytes`, so a large value makes a large block. A partition follows the data blocks it lists and closes once its entries pass 4 KiB and it has at least 16 of them; `start` is where each entry begins, for a binary search without decoding. Every `len` counts the block's checksum, and `version` is 2. The writer holds one data block and one partition at a time.
 
-#### Bloom filter and block cache
+#### Index, bloom filter and memory
 
-The filter is blocked: all `k` bits of a key are in one 64-byte line, so a probe costs one cache miss. It is cut into segments that follow the data blocks, a new one at the first block that takes a segment to 64 Ki keys; `first_block` is the position in the index of the first block a segment covers. A segment is sized when its keys are in, so writing a table of any size holds at most one segment of hashes. A key hashes to the CRC-32C of its bytes, spread over 64 bits by the splitmix64 mixer: the high half picks the line and the low half the bits. With `bloom_bits_per_key = 0` no filter is written and one already in a file is not loaded (`filter_len` is then 0 or ignored).
+Opening a table reads the top index, which stays in memory. Partitions are read when a key first needs them and stay in memory while all the indexes and filters of the engine fit in `table_memory_mb`; past that they come through the block cache and are evicted like data blocks. So index and filters are capped, at the price of one more read for a key whose partition is not held. The top index counts against the budget but is loaded regardless: it is about one sixteenth of the index or less.
 
-The block cache holds verified data blocks up to `block_cache_mb`, shared by all tables and sharded, with second-chance eviction. A value is copied out of its block, so evicting a block frees it. Blocks of tables that are gone age out like any other. `Table::iter`, which compaction uses, reads around the cache.
+The filter is blocked: all `k` bits of a key are in one 64-byte line, so a probe costs one cache miss. Each partition has one over the keys of its blocks. A key hashes to the CRC-32C of its bytes, spread over 64 bits by the splitmix64 mixer: the high half picks the line and the low half the bits. With `bloom_bits_per_key = 0` no filter is written (`filter_len` is 0) and one already in a file is not consulted.
+
+The block cache holds verified data blocks, and the partitions that are not pinned, up to `block_cache_mb`, shared by all tables and sharded, with second-chance eviction. A value is copied out of its block, so evicting a block frees it. Blocks of tables that are gone age out like any other. `Table::iter`, which compaction uses, reads around the cache.
 
 ### Manifest
 
@@ -131,7 +135,7 @@ Served at `metrics_listen` on `/metrics`; names are in [`metrics::names`](../cra
 | `estrato_connections` | gauge |
 | `estrato_group_commit_writes` | histogram |
 | `estrato_resident_memory_bytes{kind="anon"\|"file"}` | gauge, from `/proc/self/status` |
-| `estrato_memtable_bytes{state="active"\|"frozen"}`, `estrato_sstables`, `estrato_sstable_bytes`, `estrato_block_cache_bytes` | gauge |
+| `estrato_memtable_bytes{state="active"\|"frozen"}`, `estrato_sstables`, `estrato_sstable_bytes`, `estrato_block_cache_bytes`, `estrato_table_memory_bytes` | gauge |
 | `estrato_wal_{bytes,fsyncs,fsync_seconds}_total` | counter |
 | `estrato_{flushes,flush_bytes,flush_seconds}_total` | counter |
 | `estrato_{compactions,compaction_read_bytes,compaction_written_bytes,compaction_seconds}_total` | counter |

@@ -22,7 +22,7 @@ use bytes::Bytes;
 
 use crate::log_sync::{LogSync, Syncer};
 use crate::manifest::Manifest;
-use crate::sstable::{Block, TableOptions};
+use crate::sstable::TableOptions;
 use crate::tree::{self, Probe, Tables, Tree, log_path, numbered, search_tables};
 use crate::wal::{self, Position, Wal};
 use crate::{Entry, Error, FsyncPolicy, Memtable, Op, Options, Result, Stats, WriteBatch};
@@ -67,21 +67,14 @@ pub enum Read {
 pub struct DiskRead {
     key: Box<[u8]>,
     tables: Tables,
-    /// The table and the block to read first.
+    /// The first table that may know the key.
     at: usize,
-    block: Block,
 }
 
 impl DiskRead {
     /// Finishes the read. It blocks.
     pub fn wait(self) -> Result<Option<Bytes>> {
-        let table = &self.tables[self.at].table;
-        let payload = table.load(self.block)?;
-        let entry = match table.search(&payload, &self.key)? {
-            Some(entry) => Some(entry),
-            None => search_tables(&self.tables[self.at + 1..], &self.key)?,
-        };
-        Ok(value_of(entry))
+        Ok(value_of(search_tables(&self.tables[self.at..], &self.key)?))
     }
 }
 
@@ -202,11 +195,10 @@ impl Engine {
     pub fn read(&self, key: &[u8]) -> Result<Read> {
         Ok(match self.tree.probe(key)? {
             Probe::Found(entry) => Read::Ready(value_of(entry)),
-            Probe::Disk { tables, at, block } => Read::Disk(DiskRead {
+            Probe::Disk { tables, at } => Read::Disk(DiskRead {
                 key: key.into(),
                 tables,
                 at,
-                block,
             }),
         })
     }
@@ -317,6 +309,7 @@ impl Engine {
             ..Stats::default()
         };
         tree.table_options.cache.fill(&mut stats);
+        stats.table_memory_bytes = tree.table_options.memory.used() as u64;
         stats
     }
 

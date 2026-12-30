@@ -182,6 +182,9 @@ fn a_read_left_for_later_answers_as_of_its_start() {
 fn tables_written_with_one_setting_open_with_the_other() {
     for (written, read) in [(10, 0), (0, 10)] {
         let (dir, engine) = filled(options(1 << 20, written), 500);
+        // No merge left for the next engine, which would rewrite the tables
+        // with its own setting.
+        engine.wait_idle().unwrap();
         drop(engine);
         let engine = Engine::open(dir.path(), options(1 << 20, read)).unwrap();
         for i in 0..499 {
@@ -192,6 +195,40 @@ fn tables_written_with_one_setting_open_with_the_other() {
     }
 }
 
+/// With keys of the largest size the index is a large part of the data: what
+/// stays in memory must not grow past its cap with it.
+#[test]
+fn indexes_and_filters_stay_within_their_cap() {
+    let cap = 256 << 10;
+    let options = Options {
+        memtable_bytes: 1 << 20,
+        table_memory_bytes: cap,
+        block_cache_bytes: 64 << 10,
+        ..Options::default()
+    };
+    let long = |i: u32| Bytes::from(format!("{i:0>1024}"));
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path(), options.clone()).unwrap();
+    let count = 8000;
+    for i in 0..count {
+        engine.put(long(i), "v").unwrap();
+    }
+    engine.flush().unwrap();
+    engine.wait_idle().unwrap();
+    drop(engine);
+
+    let engine = Engine::open(dir.path(), options).unwrap();
+    // The top of each index is always held: a small part of 8 MiB of keys.
+    let top = engine.stats().table_memory_bytes;
+    assert!(top < 800 << 10, "{top}");
+    for i in 0..count {
+        assert_eq!(engine.get(&long(i)).unwrap(), Some("v".into()), "{i}");
+    }
+    let held = engine.stats().table_memory_bytes;
+    assert!(held > top, "nothing was pinned");
+    assert!(held <= top.max(cap as u64), "{held}");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
@@ -200,8 +237,10 @@ proptest! {
     fn reads_match_a_btree_map_while_the_cache_evicts(
         writes in prop::collection::vec((0u16..300, prop::option::weighted(0.8, 0u8..255)), 1..600),
         bits in prop_oneof![Just(0u8), Just(1), Just(10), Just(30)],
+        // No partition pinned, a few, all of them.
+        table_memory_bytes in prop_oneof![Just(0usize), Just(1 << 10), Just(1 << 20)],
     ) {
-        let options = Options { memtable_bytes: 1 << 10, block_bytes: 128, ..options(2 << 10, bits) };
+        let options = Options { memtable_bytes: 1 << 10, block_bytes: 128, table_memory_bytes, ..options(2 << 10, bits) };
         let dir = tempfile::tempdir().unwrap();
         let mut engine = Engine::open(dir.path(), options.clone()).unwrap();
         let mut model = BTreeMap::<Bytes, Bytes>::new();

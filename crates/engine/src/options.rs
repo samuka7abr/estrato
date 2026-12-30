@@ -24,6 +24,9 @@ pub struct Options {
     /// Size at which the active memtable is frozen.
     pub memtable_bytes: usize,
     pub block_cache_bytes: usize,
+    /// Most memory that indexes and filters hold outside the block cache. What
+    /// does not fit comes through the cache.
+    pub table_memory_bytes: usize,
     pub block_bytes: usize,
     /// 0 turns the bloom filter off.
     pub bloom_bits_per_key: u8,
@@ -40,6 +43,7 @@ impl Default for Options {
         Self {
             memtable_bytes: 32 << 20,
             block_cache_bytes: 64 << 20,
+            table_memory_bytes: 64 << 20,
             block_bytes: 4 << 10,
             bloom_bits_per_key: 10,
             fsync: FsyncPolicy::Always,
