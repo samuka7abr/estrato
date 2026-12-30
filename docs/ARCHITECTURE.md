@@ -17,6 +17,8 @@ The contracts shared by all modules. Change one here in the same pull request th
 
 - A batch is atomic: one WAL record, applied entirely or not at all.
 - `write` returns after the batch is durable (per `fsync` policy) and visible.
+- The memtable keeps copies of keys and values, so a caller may pass slices of a network buffer without copying them first.
+- A directory has one engine at a time: `open` locks the directory itself (`flock`).
 - `write` returns, for each delete, whether the key existed, so `DEL` needs no separate read.
 - After a failed write or `fsync` the engine answers `Error::Poisoned` to every write. Retrying an `fsync` is not safe.
 - When flush or compaction fall behind, `write` blocks (RF9). Nothing grows without a cap.
@@ -48,6 +50,7 @@ op      = 1  key_len:u16  key  value_len:u32  value      put
 - There is one WAL per memtable. It is deleted after the flush of that memtable is in the manifest.
 - **Rotation** syncs the old log before anything is written to the new one, so only the newest log can end torn.
 - **Recovery** replays the logs in number order. In the newest, the first record that is short or fails its checksum ends the log: the file is truncated there and synced before anything is appended. The same damage in an older log is `Error::Corrupted`. A newest file shorter than the header is empty.
+- `open` syncs the newest log and the directory after the replay: what was recovered may still be only in the page cache.
 
 ### SSTable (sketch, stage 3)
 

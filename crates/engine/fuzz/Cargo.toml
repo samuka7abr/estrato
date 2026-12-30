@@ -1,0 +1,25 @@
+# `cargo +nightly fuzz run wal_replay`, from crates/engine.
+[package]
+name = "estrato-engine-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+crc32c = "0.6"
+estrato-engine = { path = ".." }
+libfuzzer-sys = "0.4"
+tempfile = "3"
+
+[[bin]]
+name = "wal_replay"
+path = "fuzz_targets/wal_replay.rs"
+test = false
+doc = false
+bench = false
+
+# The fuzz crate is its own workspace: `exclude` in the root does not reach inside a member.
+[workspace]

@@ -4,15 +4,16 @@
 //! ```
 //! use estrato_engine::{Engine, Options};
 //!
-//! let dir = std::env::temp_dir().join("estrato-doc");
-//! let engine = Engine::open(&dir, Options::default())?;
+//! let dir = tempfile::tempdir()?;
+//! let engine = Engine::open(dir.path(), Options::default())?;
 //! engine.put("key", "value")?;
 //! assert_eq!(engine.get(b"key")?.as_deref(), Some(&b"value"[..]));
 //! # Ok::<(), estrato_engine::Error>(())
 //! ```
 //!
-//! **Not durable yet:** the engine keeps everything in memory. The write-ahead
-//! log and recovery arrive in stage 1, behind this same API.
+//! Every write is in the write-ahead log before it is acknowledged, and opening
+//! the store replays it. Until stage 3 writes SSTables, all the data also has to
+//! fit in memory.
 
 mod batch;
 mod db;
