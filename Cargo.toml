@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/engine", "crates/server", "crates/loadgen", "crates/crashtest"]
+# Fuzz targets need nightly and are built on their own.
+exclude = ["crates/engine/fuzz", "crates/server/fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Declared up front so that work on separate crates does not meet in Cargo.lock.
+[workspace.dependencies]
+estrato-engine = { path = "crates/engine" }
+
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+crc32c = "0.6"
+hdrhistogram = "7"
+prometheus = { version = "0.14", default-features = false }
+proptest = "1"
+rand = "0.10"
+rand_distr = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1"
+
+[workspace.lints.rust]
+# Each exception needs a written reason and a benchmark (docs/ARCHITECTURE.md).
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Dependencies of the modules still to be written are already declared.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# Keeps symbols for flamegraphs.
+debug = "line-tables-only"
