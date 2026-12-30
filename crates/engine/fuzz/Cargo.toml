@@ -1,4 +1,4 @@
-# `cargo +nightly fuzz run wal_replay`, from crates/engine.
+# `cargo +nightly fuzz run wal_replay` or `sstable`, from crates/engine.
 [package]
 name = "estrato-engine-fuzz"
 version = "0.0.0"
@@ -17,6 +17,13 @@ tempfile = "3"
 [[bin]]
 name = "wal_replay"
 path = "fuzz_targets/wal_replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sstable"
+path = "fuzz_targets/sstable.rs"
 test = false
 doc = false
 bench = false
