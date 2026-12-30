@@ -110,6 +110,67 @@ fn a_bad_checksum_ends_the_newest_log() {
     assert_eq!(keys(&path), ["first"]);
 }
 
+/// Damage with whole records after it is not what a crash leaves: what follows
+/// was acknowledged, so nothing is thrown away.
+#[test]
+fn damage_in_the_middle_of_the_newest_log_is_an_error_and_keeps_the_file() {
+    let (_dir, path, mut wal) = new_log();
+    for i in 0..5 {
+        wal.append(&put(&format!("key{i}"), "value")).unwrap();
+    }
+    drop(wal);
+    let good = fs::read(&path).unwrap();
+    let record = (good.len() - MAGIC.len()) / 5;
+
+    // Every byte of the first and of the last but one, lengths included.
+    for at in (0..record).chain(3 * record..4 * record) {
+        for bit in [0x01, 0x80] {
+            let mut damaged = good.clone();
+            damaged[MAGIC.len() + at] ^= bit;
+            fs::write(&path, &damaged).unwrap();
+            assert!(
+                matches!(read(&path, Position::Newest), Err(Error::Corrupted { .. })),
+                "byte {at}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), damaged);
+        }
+    }
+}
+
+/// A value may hold what looks like a record. Cut in the middle of it, the log
+/// still ends in a torn record.
+#[test]
+fn a_torn_value_that_holds_a_record_is_still_a_torn_tail() {
+    let (_dir, inner_path, mut inner) = new_log();
+    inner.append(&put("inner", "record")).unwrap();
+    drop(inner);
+    let mut value = fs::read(&inner_path).unwrap()[MAGIC.len()..].to_vec();
+    value.extend([b'x'; 100]);
+
+    let (_dir, path, mut wal) = new_log();
+    wal.append(&put("first", "1")).unwrap();
+    let mut batch = WriteBatch::new();
+    batch.put("outer", value).unwrap();
+    wal.append(&batch).unwrap();
+    drop(wal);
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, &bytes[..bytes.len() - 10]).unwrap();
+
+    assert_eq!(keys(&path), ["first"]);
+}
+
+#[test]
+fn a_newest_log_with_a_header_of_zeros_is_empty() {
+    let (_dir, path, wal) = new_log();
+    drop(wal);
+    fs::write(&path, [0; MAGIC.len()]).unwrap();
+    assert!(keys(&path).is_empty());
+
+    let mut wal = Wal::open(&path).unwrap();
+    wal.append(&put("k", "v")).unwrap();
+    assert_eq!(keys(&path), ["k"]);
+}
+
 #[test]
 fn damage_in_a_sealed_log_is_an_error_and_keeps_the_file() {
     let (_dir, path, mut wal) = new_log();
@@ -233,9 +294,18 @@ proptest! {
                 *byte ^= bits;
             }
         }
-        fs::write(&path, bytes).unwrap();
+        fs::write(&path, &bytes).unwrap();
 
-        let first = read(&path, Position::Newest).unwrap();
+        let first = match read(&path, Position::Newest) {
+            Ok(first) => first,
+            // Whole records after the damage: refused, and left as it is.
+            Err(error) => {
+                let corrupted = matches!(error, Error::Corrupted { .. });
+                prop_assert!(corrupted, "{error}");
+                prop_assert_eq!(fs::read(&path).unwrap(), bytes);
+                return Ok(());
+            }
+        };
         prop_assert!(first.len() <= batches.len());
         for (op, key) in first.iter().zip(&batches) {
             prop_assert_eq!(&op.key()[..], key.as_bytes());

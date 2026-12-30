@@ -54,3 +54,5 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | A late or busy generator is flagged in the summary, and the run is kept | Dropping the run | On shared machines every run could be dropped; the reader needs to see the number and the warning |
 | 2026-12-30 | Ramp and soak run once, as an exception to five runs | Five of each | A soak takes 6 hours per database, and the ramp is already a series of steps |
 | 2026-12-30 | The crash test uses a 64 KiB memtable by default (1 MiB on the server) | 32 MiB, the server's default | With 32 MiB no write reached a table, so flush and compaction were never killed |
+| 2026-12-30 | A damaged record with whole records after it refuses to open | Truncating there, as for a torn tail | It would silently drop acknowledged writes. The price: after a power failure in `interval` mode the disk may keep later pages and not earlier ones, and then the log has to be cut by hand |
+| 2026-12-30 | A damaged table block still stops all writes | Stopping compaction only, or setting the table aside | Fail stop is simple and loses nothing; carrying on would need a cap on tables without compaction |
