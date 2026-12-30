@@ -59,6 +59,12 @@ impl WriteBatch {
         self.ops.is_empty()
     }
 
+    /// Moves every operation of `other` to the end of this batch and leaves it
+    /// empty. Group commit joins the batches of many clients with it.
+    pub fn append(&mut self, other: &mut WriteBatch) {
+        self.ops.append(&mut other.ops);
+    }
+
     /// Empties the batch and keeps its allocation, for the next group.
     pub fn clear(&mut self) {
         self.ops.clear();
@@ -75,6 +81,18 @@ fn check_key(key: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_keeps_the_order_and_empties_the_source() {
+        let mut first = WriteBatch::new();
+        first.put("a", "1").unwrap();
+        let mut second = WriteBatch::new();
+        second.delete("a").unwrap();
+        first.append(&mut second);
+        assert_eq!(first.len(), 2);
+        assert!(matches!(first.ops()[1], Op::Delete { .. }));
+        assert!(second.is_empty());
+    }
 
     #[test]
     fn rejects_what_is_over_the_limits_and_keeps_the_rest() {
