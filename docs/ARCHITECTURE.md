@@ -13,11 +13,11 @@ The contracts shared by all modules. Change one here in the same pull request th
 
 ## Engine API
 
-`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `put`, `delete`, `sync`, `stats`. All calls block and `Engine` is `Send + Sync`.
+`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `write_owned(&mut WriteBatch)`, `put`, `delete`, `sync`, `flush`, `stats`. All calls block and `Engine` is `Send + Sync`.
 
 - A batch is atomic: one WAL record, applied entirely or not at all.
 - `write` returns after the batch is durable (per `fsync` policy) and visible.
-- The memtable keeps copies of keys and values, so a caller may pass slices of a network buffer without copying them first.
+- `write` keeps copies of keys and values, so a caller may pass slices of a network buffer. `write_owned` takes them as they are: the server copies once, in the connection tasks, and not again in the commit thread.
 - A directory has one engine at a time: `open` locks the directory itself (`flock`).
 - `write` returns, for each delete, whether the key existed, so `DEL` needs no separate read.
 - After a failed write or `fsync` the engine answers `Error::Poisoned` to every write. Retrying an `fsync` is not safe.
@@ -30,7 +30,7 @@ The contracts shared by all modules. Change one here in the same pull request th
 - **Commit thread** (server): the only caller of `write`. Group commit is its queue ([ADR 0002](adr/0002-group-commit.md)).
 - **Engine background threads:** interval `fsync`, flush, compaction.
 
-A reader never waits for an `fsync`: the memtable lock is held only to insert.
+A reader never waits for an `fsync`, and never holds a lock while it reads the disk: it takes the frozen memtable and the list of tables and lets go.
 
 ## Files
 
@@ -48,11 +48,12 @@ op      = 1  key_len:u16  key  value_len:u32  value      put
 
 - One record per `write` call. `len` is at most 64 MiB; a writer splits a larger group into several records, which gives up atomicity only above that size.
 - There is one WAL per memtable. It is deleted after the flush of that memtable is in the manifest.
+- A memtable is frozen when a write finds it at `memtable_mb`, or its log at four times that, which only happens when the same keys are written again and again. Only one frozen memtable waits: the next one waits for its flush (`write_stall`).
 - **Rotation** syncs the old log before anything is written to the new one, so only the newest log can end torn.
-- **Recovery** replays the logs in number order. In the newest, the first record that is short or fails its checksum ends the log: the file is truncated there and synced before anything is appended. The same damage in an older log is `Error::Corrupted`. A newest file shorter than the header is empty.
+- **Recovery** replays the logs that the manifest does not cover, in number order. Every one but the newest was a frozen memtable: it is written to a table during `open`, one at a time. In the newest, the first record that is short or fails its checksum ends the log: the file is truncated there and synced before anything is appended. The same damage in an older log is `Error::Corrupted`. A newest file shorter than the header is empty.
 - `open` syncs the newest log and the directory after the replay: what was recovered may still be only in the page cache.
 
-### SSTable (sketch, stage 3)
+### SSTable
 
 Immutable, sorted by key, one entry per key.
 
@@ -65,9 +66,9 @@ filter_block= bits  k:u8  crc:u32                                 stage 4
 footer      = index_off:u64 index_len:u32 filter_off:u64 filter_len:u32 entries:u64 version:u32 crc:u32 "ESTRSST1"
 ```
 
-A block closes when it passes `block_bytes`, so a large value makes a large block. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
+A block closes when it passes `block_bytes`, so a large value makes a large block. The `len` of the index counts the block's checksum, `version` is 1 and `filter_len` is 0 until stage 4. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
 
-### Manifest (sketch, stage 3)
+### Manifest
 
 The whole list of live tables, rewritten on each change as `MANIFEST.tmp`, synced and renamed over `MANIFEST`.
 
@@ -76,7 +77,7 @@ The whole list of live tables, rewritten on each change as `MANIFEST.tmp`, synce
 table = number:u64 bytes:u64 entries:u64 smallest_len:u16 smallest largest_len:u16 largest
 ```
 
-Tables are listed **newest first**, and reads search them in that order. Entries carry no sequence number, so a compaction may only merge tables that are neighbours in this list, its output takes their place, and it may drop tombstones only if it includes the oldest table. Files not listed are leftovers and are deleted on open.
+Tables are listed **newest first**, and reads search them in that order. Entries carry no sequence number, so a compaction may only merge tables that are neighbours in this list, its output takes their place, and it may drop tombstones only if it includes the oldest table. Tables not listed and logs below `oldest_wal` are leftovers and are deleted on open. A new store writes an empty manifest before anything else, so tables without a manifest are corruption and are not deleted.
 
 ## Configuration
 
