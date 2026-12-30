@@ -68,6 +68,10 @@ pub struct Run {
     pub ramp_step: u64,
     #[arg(long, default_value_t = 30)]
     pub ramp_every: u64,
+    /// Width of each sample of the timeline, in seconds. Wider samples keep a
+    /// run of hours small.
+    #[arg(long, default_value_t = 1)]
+    pub sample_secs: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

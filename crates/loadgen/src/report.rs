@@ -25,7 +25,9 @@ pub struct Report {
     pub misses: u64,
     pub throughput_ops_s: f64,
     pub latency_us: Latency,
-    /// One sample per second, to line latency up with compactions and ramps.
+    /// Width of each timeline sample.
+    pub sample_secs: u64,
+    /// Latency over time, to line it up with compactions and ramps.
     pub timeline: Vec<Sample>,
 }
 
@@ -39,7 +41,7 @@ pub struct Latency {
 
 #[derive(Debug, Serialize)]
 pub struct Sample {
-    /// Seconds since the measurement started.
+    /// Second of the measurement at which the sample starts.
     pub second: u64,
     pub operations: u64,
     pub p99_us: u64,
