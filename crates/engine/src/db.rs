@@ -6,7 +6,8 @@
 //!
 //! A full memtable is frozen and a new log takes over; the flush thread turns
 //! the frozen one into a table and deletes its log. Only one can wait, so a
-//! write that fills the next one before that is done waits too.
+//! write that fills the next one before that is done waits too. So does one
+//! that would add a table while compaction has too many left to merge.
 
 use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
@@ -44,6 +45,10 @@ pub struct Engine {
     syncer: Option<Syncer>,
     /// `None` only while dropping.
     flusher: Option<Flusher>,
+    /// `None` only while dropping.
+    compactor: Option<JoinHandle<()>>,
+    /// Number of tables at which writes wait for compaction.
+    stall_tables: usize,
     stall_nanos: AtomicU64,
     /// Locked, so that no second engine writes to the same directory.
     _directory: File,
@@ -108,6 +113,7 @@ impl Engine {
             table_options,
             tables,
             next_file,
+            manifest.oldest_wal,
             Arc::clone(&log),
         ));
         // Older logs were frozen memtables that did not reach a table. They are
@@ -132,6 +138,11 @@ impl Engine {
         let thread = thread::Builder::new()
             .name("estrato-flush".into())
             .spawn(move || flushes.run_flushes(queue))?;
+        let compactions = Arc::clone(&tree);
+        let (trigger, stall_tables) = (options.compaction_trigger, options.stall_tables);
+        let compactor = thread::Builder::new()
+            .name("estrato-compact".into())
+            .spawn(move || compactions.run_compactions(trigger, stall_tables))?;
         Ok(Self {
             tree,
             writer: Mutex::new(Writer { wal, bytes }),
@@ -139,6 +150,8 @@ impl Engine {
             fsync: options.fsync,
             syncer,
             flusher: Some(Flusher { jobs, thread }),
+            compactor: Some(compactor),
+            stall_tables,
             stall_nanos: AtomicU64::new(0),
             _directory: directory,
         })
@@ -225,6 +238,14 @@ impl Engine {
         self.tree.healthy()
     }
 
+    /// Returns when no flush or compaction is running or due. Writes made in
+    /// the meantime may start new ones.
+    pub fn wait_idle(&self) -> Result<()> {
+        self.tree.wait_for_flush();
+        self.tree.schedule.wait_idle();
+        self.tree.healthy()
+    }
+
     pub fn stats(&self) -> Stats {
         let tree = &self.tree;
         let state = tree.state();
@@ -242,6 +263,10 @@ impl Engine {
             flushes_total: tree.flushes.load(Ordering::Relaxed),
             flush_bytes_total: tree.flush_bytes.load(Ordering::Relaxed),
             flush_nanos_total: tree.flush_nanos.load(Ordering::Relaxed),
+            compactions_total: tree.compactions.load(Ordering::Relaxed),
+            compaction_read_bytes_total: tree.compaction_read_bytes.load(Ordering::Relaxed),
+            compaction_written_bytes_total: tree.compaction_written_bytes.load(Ordering::Relaxed),
+            compaction_nanos_total: tree.compaction_nanos.load(Ordering::Relaxed),
             write_stall_nanos_total: self.stall_nanos.load(Ordering::Relaxed),
             ..Stats::default()
         };
@@ -280,7 +305,8 @@ impl Engine {
     }
 
     /// Freezes the memtable if it is full, after waiting for the flush of the
-    /// one before. A memtable passes its cap by one batch at most.
+    /// one before and for compaction to leave room for one more table. A
+    /// memtable passes its cap by one batch at most.
     fn make_room(&self, writer: &mut Writer) -> Result<()> {
         let cap = self.memtable_bytes;
         let full = {
@@ -292,7 +318,13 @@ impl Engine {
         if !full {
             return Ok(());
         }
-        if let Some(waited) = self.tree.wait_for_flush() {
+        let flush = self.tree.wait_for_flush();
+        let compaction = self
+            .tree
+            .schedule
+            .wait_while(|| self.tree.state().tables.len() >= self.stall_tables);
+        if flush.is_some() || compaction.is_some() {
+            let waited = flush.unwrap_or_default() + compaction.unwrap_or_default();
             self.stall_nanos
                 .fetch_add(waited.as_nanos() as u64, Ordering::Relaxed);
             self.tree.healthy()?;
@@ -355,6 +387,11 @@ impl Drop for Engine {
         if let Some(Flusher { jobs, thread }) = self.flusher.take() {
             // The thread finishes the flush it has and ends.
             drop(jobs);
+            let _ = thread.join();
+        }
+        if let Some(thread) = self.compactor.take() {
+            // A compaction under way is given up: its inputs are still there.
+            self.tree.schedule.stop();
             let _ = thread.join();
         }
         if let Some(syncer) = self.syncer.take() {

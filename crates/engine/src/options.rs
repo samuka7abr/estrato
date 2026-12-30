@@ -61,8 +61,10 @@ impl Options {
         if self.fsync == FsyncPolicy::Interval(Duration::ZERO) {
             return Err(Error::InvalidOption("fsync interval must be positive"));
         }
-        if self.compaction_threads == 0 {
-            return Err(Error::InvalidOption("compaction_threads must be positive"));
+        if self.compaction_threads != 1 {
+            return Err(Error::InvalidOption(
+                "compaction_threads must be 1: only one is implemented",
+            ));
         }
         if self.compaction_trigger < 2 {
             return Err(Error::InvalidOption(
