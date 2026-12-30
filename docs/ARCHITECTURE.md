@@ -34,7 +34,7 @@ A reader never waits for an `fsync`, and never holds a lock while it reads the d
 
 ## Files
 
-One directory, one counter for file numbers, names of six digits or more: `000001.wal`, `000002.sst`, `MANIFEST`. Integers are little-endian. Checksums are CRC-32C. Creating, renaming or deleting a file is followed by an `fsync` of the directory.
+One directory, one counter for file numbers, names of six digits or more: `000001.wal`, `000002.sst`, `MANIFEST`. Integers are little-endian. Checksums are CRC-32C. Creating or renaming a file is followed by an `fsync` of the directory. Deleting an obsolete one is not: if it comes back after a power failure, the manifest does not count it and `open` deletes it. A log or table that is deleted while the engine runs is first truncated a few MiB at a time, because freeing a large file in one step stalls every `fsync` on the filesystem.
 
 ### WAL
 
