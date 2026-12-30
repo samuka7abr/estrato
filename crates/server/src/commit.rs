@@ -1,7 +1,7 @@
 //! Group commit (ADR 0002).
 //!
 //! One thread owns writes. It takes every batch queued while the previous
-//! `fsync` ran, joins them, calls `Engine::write` once and answers each caller.
+//! `fsync` ran, joins them, calls `Engine::write_owned` once and answers each caller.
 //! There is no timer: an idle server commits at once and a busy one gets larger
 //! groups. The queue is bounded in bytes, so a stalled engine slows clients
 //! down instead of growing memory.
@@ -94,9 +94,12 @@ fn run(engine: &Engine, metrics: &Metrics, mut queue: mpsc::UnboundedReceiver<Jo
             };
         }
 
-        match engine.write(&group) {
+        // The connections already copied keys and values out of their read
+        // buffers, in parallel, so the engine takes them without a second copy.
+        let writes = group.len();
+        match engine.write_owned(&mut group) {
             Ok(removed) => {
-                metrics.group_committed(group.len());
+                metrics.group_committed(writes);
                 let mut removed = removed.into_iter();
                 for (deletes, job) in waiting.drain(..) {
                     // A client that left no longer wants the answer.
@@ -114,6 +117,5 @@ fn run(engine: &Engine, metrics: &Metrics, mut queue: mpsc::UnboundedReceiver<Jo
                 }
             }
         }
-        group.clear();
     }
 }
