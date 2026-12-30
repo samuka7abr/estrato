@@ -33,21 +33,33 @@ def budget(limit):
 
 
 def table_metadata(keys, value_size, bloom_bits, block_bytes=BLOCK_BYTES):
-    """Bytes of index and bloom filter that estrato's tables keep in memory,
-    outside the block cache, for the dataset loaded once: per block the last key
-    and 16 bytes of position, per key the bits of the filter."""
+    """Bytes of index and bloom filter of estrato's tables for the dataset loaded
+    once: per block the last key, 14 bytes of position and 4 of its place in the
+    partition, per key the bits of the filter."""
     entry = 2 + 16 + 1 + 4 + value_size  # lengths, key, kind, value
     blocks = math.ceil(keys / math.ceil(block_bytes / entry))
-    return blocks * (16 + 16) + keys * bloom_bits // 8
+    return blocks * (16 + 14 + 4) + keys * bloom_bits // 8
+
+
+def table_budget(limit):
+    """estrato's `table_memory_mb` for a memory limit: a quarter, as its default
+    is at 256 MiB."""
+    return budget(limit)[1]
+
+
+def outside_cache(limit, metadata):
+    """MiB of index and filter that estrato holds apart from its block cache.
+    Past `table_memory_mb` they go through the cache, like everyone else's."""
+    return min(math.ceil(metadata / MIB), table_budget(limit))
 
 
 def comparator_cache(limit, metadata):
     """MiB of block cache for Kvrocks and Pebble. Their index and filter blocks
-    live in the cache and estrato's do not, so they get estrato's cache plus
-    that much, as far as the limit has room after two memtables."""
+    live in the cache, so they get estrato's cache plus what estrato holds
+    outside its own, as far as the limit has room after two memtables."""
     memtable, cache = budget(limit)
     room = limit // MIB - 2 * memtable - RUNTIME_MIB
-    return max(cache, min(cache + math.ceil(metadata / MIB), room))
+    return max(cache, min(cache + outside_cache(limit, metadata), room))
 
 
 class Database:
@@ -96,6 +108,7 @@ class Estrato(Database):
             "fsync": f'"{fsync}"',
             "memtable_mb": memtable,
             "block_cache_mb": cache,
+            "table_memory_mb": table_budget(limit),
             "bloom_bits_per_key": bloom_bits,
         }.items():
             text, found = re.subn(rf"(?m)^{key}\s*=.*$", lambda _: f"{key} = {value}", text)

@@ -43,6 +43,13 @@ class ComparatorCache(unittest.TestCase):
         cache = databases.comparator_cache(256 * MIB, metadata)
         self.assertEqual(cache, 64 + -(-metadata // MIB))
 
+    def test_counts_no_more_than_estrato_may_hold_outside_its_cache(self):
+        metadata = databases.table_metadata(100_000_000, 512, bloom_bits=10)
+        self.assertEqual(databases.comparator_cache(256 * MIB, metadata), 64 + 64)
+        estrato = databases.all_databases("estrato.toml", 10_000_000, 512)["estrato"]
+        config = estrato.files(1, "always", 128 * MIB, 10, [], 2)["estrato.toml"]
+        self.assertIn("table_memory_mb = 32", config)
+
     def test_leaves_room_for_the_memtables_at_a_small_limit(self):
         metadata = databases.table_metadata(10_000_000, 512, bloom_bits=10)
         self.assertEqual(databases.comparator_cache(128 * MIB, metadata), 128 - 2 * 16 - 30)

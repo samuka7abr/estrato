@@ -7,7 +7,7 @@ import statistics
 from pathlib import Path
 
 from . import charts
-from .databases import budget, comparator_cache, parse_size, table_metadata
+from .databases import budget, comparator_cache, outside_cache, parse_size, table_metadata
 
 MIB = 2**20
 # A fixed-rate run whose requests left later than this measures the generator.
@@ -396,9 +396,10 @@ class Report:
             limit = parse_size(s["memory"])
             metadata = table_metadata(s["keys"], s["value_size"], bloom_bits=10)
             lines.append(
-                f"Block cache at {s['memory']}: estrato has {budget(limit)[1]} MiB and keeps about "
-                f"{metadata / MIB:,.0f} MiB of index and filter outside it. Kvrocks and Pebble "
-                f"keep those inside the cache and get {comparator_cache(limit, metadata)} MiB.")
+                f"Block cache at {s['memory']}: estrato has {budget(limit)[1]} MiB and holds about "
+                f"{outside_cache(limit, metadata)} MiB of index and filter outside it. Kvrocks "
+                f"and Pebble keep those inside the cache and get "
+                f"{comparator_cache(limit, metadata)} MiB.")
         if s["fsync"] == "interval":
             lines.append("`interval` is not the same policy everywhere: estrato and Pebble sync "
                          "every 100 ms, Redis every second (`everysec`), and Kvrocks never on a "
