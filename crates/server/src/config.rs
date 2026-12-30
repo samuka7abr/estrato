@@ -36,6 +36,8 @@ pub struct Config {
     pub max_connections: usize,
     /// Threads that serve connections. 0 means one per core the process may use.
     pub worker_threads: usize,
+    /// Most threads that read from the disk at once, for what is not in memory.
+    pub read_threads: usize,
 }
 
 impl Default for Config {
@@ -56,6 +58,7 @@ impl Default for Config {
             stall_tables: options.stall_tables,
             max_connections: 1024,
             worker_threads: 0,
+            read_threads: 16,
         }
     }
 }
@@ -70,6 +73,7 @@ impl Config {
             config.max_connections > 0,
             "max_connections must be positive"
         );
+        anyhow::ensure!(config.read_threads > 0, "read_threads must be positive");
         Ok(config)
     }
 

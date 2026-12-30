@@ -13,7 +13,7 @@ The contracts shared by all modules. Change one here in the same pull request th
 
 ## Engine API
 
-`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `write_owned(&mut WriteBatch)`, `put`, `delete`, `sync`, `flush`, `wait_idle`, `stats`. All calls block and `Engine` is `Send + Sync`.
+`Engine::open(dir, Options)`, `get`, `read` (which never waits for the disk), `write(&WriteBatch)`, `write_owned(&mut WriteBatch)`, `put`, `delete`, `sync`, `flush`, `wait_idle`, `stats`. All calls block and `Engine` is `Send + Sync`.
 
 - A batch is atomic: one WAL record, applied entirely or not at all.
 - `write` returns after the batch is durable (per `fsync` policy) and visible.
@@ -26,7 +26,8 @@ The contracts shared by all modules. Change one here in the same pull request th
 
 ## Threads
 
-- **Server runtime** (tokio, multi-thread): connections and parsing. Reads call `Engine::get` inline; move them elsewhere only if a profile shows stalls.
+- **Server runtime** (tokio, multi-thread): connections and parsing. A read is answered inline from the memtables, the block cache and the page cache (`Engine::read`, which uses `preadv2` with `RWF_NOWAIT`).
+- **Read threads** (tokio blocking pool, `read_threads`): finish the reads that need the disk, so that one of them does not hold up the other connections of a worker.
 - **Commit thread** (server): the only caller of `write`. Group commit is its queue ([ADR 0002](adr/0002-group-commit.md)).
 - **Engine background threads:** interval `fsync`, flush, compaction (one).
 
