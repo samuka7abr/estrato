@@ -1,0 +1,9 @@
+m1: ops 72000000 err 0 p50 175 p99 2577 p999 63103 max 425983
+  compaction secs 73.82 n=107.0  flushes 355.0  stall_s 0.0 anon_max 220MiB peak 256MiB tables 10
+  per-second p99 during compaction: n=166 median 2927 mean 17497 | outside: n=3431 median 1191 mean 3487 | ratio 2.5x
+  anon MiB (median, max) min 15-20: (214.26953125, 215.19140625)  min 55-60: (219.80078125, 219.8125)  all 15-60: (218.12890625, 219.8125)
+  disk bytes 8015475112  oom_kill 1  misses 0  ops/s 20000
+
+Notes: oom_kill is the counter of the cgroup since it was created, before this run. The one kill is from
+an earlier experiment (16 runtime workers on b06b340, 18:10 UTC); the kernel log has none during this run
+(19:51 to 20:51 UTC), and the run had no error.
