@@ -53,7 +53,7 @@ Requires Rust (the version in `rust-toolchain.toml` is installed by `rustup`).
 
 ```sh
 make run      # Start the server with estrato.toml
-make bench    # Benchmarks (records the machine for now)
+make bench    # Benchmarks and charts; QUICK=1 for a run of a few minutes
 ```
 
 `make help` lists the other commands.

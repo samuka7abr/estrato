@@ -25,6 +25,10 @@ run: ## Run the server with CONFIG
 	cargo run --release --locked -p estrato-server -- --config $(CONFIG)
 
 .PHONY: bench
-bench: build ## Run the benchmarks (for now, only records the machine)
-	@dir=$(RUN_DIR) && mkdir -p $$dir && ./scripts/bench-env.sh . > $$dir/env.json && \
-		echo "Machine recorded in $$dir/env.json. The scenarios arrive in stage 2."
+bench: build ## Run the benchmarks and draw the charts (QUICK=1 for a short run)
+	./scripts/bench.py run --out $(RUN_DIR) --machine $(MACHINE) --config $(CONFIG)
+
+# BASE is the server binary to compare against, built from the base commit.
+.PHONY: perf-gate
+perf-gate: build ## Fail if CPU per operation grew more than 20% over BASE
+	./scripts/bench.py gate --base $(BASE) --head target/release/estrato-server

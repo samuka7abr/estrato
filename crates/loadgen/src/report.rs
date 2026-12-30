@@ -1,7 +1,5 @@
 //! JSON report of one execution, stored under `bench/results/raw/`.
 
-#![allow(dead_code)] // Filled once the generator exists (stage 2).
-
 use serde::Serialize;
 
 pub const SCHEMA_VERSION: u32 = 1;
