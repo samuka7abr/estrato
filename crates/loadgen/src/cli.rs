@@ -35,6 +35,9 @@ pub struct Common {
     pub value_size: usize,
     #[arg(long, default_value_t = 64)]
     pub connections: usize,
+    /// Threads that drive the connections; 0 uses one per available core.
+    #[arg(long, default_value_t = 0)]
+    pub threads: usize,
     /// Requests per second. 0 sends the next one when the reply arrives, which
     /// measures maximum throughput and not latency.
     #[arg(long, default_value_t = 0)]
