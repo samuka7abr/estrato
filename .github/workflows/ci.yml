@@ -23,6 +23,7 @@ jobs:
       - run: make lint
       - run: make test
       - run: make build
+      - run: make crash
 
   # A short benchmark that fails when CPU per operation grows more than 20%
   # over the base branch. Both run on this runner, so the numbers are only
@@ -42,4 +43,6 @@ jobs:
           git worktree add "$RUNNER_TEMP/base" HEAD^1
           cd "$RUNNER_TEMP/base"
           cargo build --release --locked -p estrato-server
-      - run: make perf-gate BASE="$RUNNER_TEMP/base/target/release/estrato-server"
+      - run: >-
+          make perf-gate BASE="$RUNNER_TEMP/base/target/release/estrato-server"
+          BASE_CONFIG="$RUNNER_TEMP/base/estrato.toml"

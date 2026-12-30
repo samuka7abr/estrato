@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -228,6 +228,69 @@ fn a_stalled_server_shows_in_the_percentiles() {
     // 1200 requests were due during the stall: 30% of the run.
     assert!(number_at(&report, "/latency_us/p99") > 400_000, "{report}");
     assert!(number_at(&report, "/latency_us/max") >= 590_000, "{report}");
+    // The server stalled, not the generator: every request left on time.
+    assert!(
+        number_at(&report, "/send_delay_us/p99") < 100_000,
+        "{report}"
+    );
+}
+
+/// The opposite case: when the generator itself cannot send, the latencies are
+/// its fault, and the report has to say so.
+#[test]
+fn a_stalled_generator_shows_in_the_send_delay() {
+    let (addr, server) = start(false);
+    let child = Command::new(env!("CARGO_BIN_EXE_loadgen"))
+        .args("run --scenario c --keys 100 --connections 4 --rate 2000 --duration 2".split(' '))
+        .args(["--addr", &addr.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let signal = |name: &str| {
+        let pid = child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args([name, &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    while server.gets.load(Ordering::Relaxed) == 0 {
+        thread::yield_now();
+    }
+    signal("-STOP");
+    thread::sleep(Duration::from_millis(600));
+    signal("-CONT");
+    let output = child.wait_with_output().unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert!(
+        number_at(&report, "/send_delay_us/p99") > 300_000,
+        "{report}"
+    );
+}
+
+#[test]
+fn the_report_says_when_it_measured_and_how_busy_the_generator_was() {
+    let (addr, _server) = start(false);
+    let unix_ms = || {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        u64::try_from(now.as_millis()).unwrap()
+    };
+    let before = unix_ms();
+    let report = loadgen(
+        addr,
+        "run --scenario c --keys 100 --connections 4 --warmup 1 --duration 1",
+    );
+
+    let start = number_at(&report, "/window_start_unix_ms");
+    assert!((before + 1000..=unix_ms()).contains(&start), "{report}");
+    let busy = report["generator_busy"].as_f64().unwrap();
+    assert!(busy > 0.0 && busy <= 1.0, "{report}");
+    // A closed loop has no due times to be late for.
+    assert!(report["send_delay_us"].is_null(), "{report}");
 }
 
 #[test]

@@ -147,6 +147,7 @@ fn measure(
         duration_secs,
         seed: common.seed,
         started_at_unix,
+        window_start_unix_ms: totals.window_start.duration_since(UNIX_EPOCH)?.as_millis() as u64,
         operations: totals.operations,
         errors: totals.errors,
         misses: totals.misses,
@@ -156,6 +157,8 @@ fn measure(
             0.0
         },
         latency_us: totals.latency(),
+        send_delay_us: totals.send_delay(),
+        generator_busy: totals.busy_share,
         sample_secs: plan.sample_secs,
         timeline: recorder::samples(&timeline, plan.sample_secs),
     })

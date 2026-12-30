@@ -2,11 +2,11 @@
 //! timeline is shared, and it is touched once a second.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hdrhistogram::Histogram;
 
-use crate::report::{Latency, Sample};
+use crate::report::{Latency, Sample, SendDelay};
 use crate::resp::Answer;
 
 /// Latencies above this are recorded as this.
@@ -40,6 +40,10 @@ impl Window {
 pub struct Recorder {
     window: Window,
     total: Histogram<u64>,
+    send_delay: Histogram<u64>,
+    /// Time this thread spent moving data, out of `active`.
+    pub busy: Duration,
+    pub active: Duration,
     operations: u64,
     errors: u64,
     misses: u64,
@@ -54,6 +58,9 @@ impl Recorder {
         Self {
             window,
             total: histogram(3),
+            send_delay: histogram(2),
+            busy: Duration::ZERO,
+            active: Duration::ZERO,
             operations: 0,
             errors: 0,
             misses: 0,
@@ -90,6 +97,14 @@ impl Recorder {
         self.current.saturating_record(latency);
     }
 
+    /// A request left `delay` after it was due, for no fault of the server.
+    pub fn sent(&mut self, due: Instant, delay: Duration) {
+        if self.window.contains(due) {
+            let delay = u64::try_from(delay.as_micros()).unwrap_or(MAX_LATENCY_US);
+            self.send_delay.saturating_record(delay);
+        }
+    }
+
     /// A request that was due and got no reply.
     pub fn lost(&mut self, due: Instant) {
         if self.window.contains(due) {
@@ -121,6 +136,10 @@ impl Recorder {
 #[derive(Debug)]
 pub struct Totals {
     total: Histogram<u64>,
+    send_delay: Histogram<u64>,
+    pub window_start: SystemTime,
+    /// Of the busiest thread.
+    pub busy_share: f64,
     pub operations: u64,
     pub errors: u64,
     pub misses: u64,
@@ -132,6 +151,9 @@ impl Totals {
     pub fn new() -> Self {
         Self {
             total: histogram(3),
+            send_delay: histogram(2),
+            window_start: UNIX_EPOCH,
+            busy_share: 0.0,
             operations: 0,
             errors: 0,
             misses: 0,
@@ -144,10 +166,25 @@ impl Totals {
         self.total
             .add(&recorder.total)
             .expect("histograms with the same bounds");
+        self.send_delay
+            .add(&recorder.send_delay)
+            .expect("histograms with the same bounds");
+        if !recorder.active.is_zero() {
+            let share = recorder.busy.as_secs_f64() / recorder.active.as_secs_f64();
+            self.busy_share = self.busy_share.max(share.min(1.0));
+        }
         self.operations += recorder.operations;
         self.errors += recorder.errors;
         self.misses += recorder.misses;
         self.span = self.span.max(recorder.last_reply - recorder.window.start);
+    }
+
+    /// `None` if no request had a due time to be late for.
+    pub fn send_delay(&self) -> Option<SendDelay> {
+        (!self.send_delay.is_empty()).then(|| SendDelay {
+            p99: self.send_delay.value_at_quantile(0.99),
+            max: self.send_delay.max(),
+        })
     }
 
     pub fn latency(&self) -> Latency {
