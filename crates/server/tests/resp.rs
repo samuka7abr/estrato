@@ -88,7 +88,7 @@ fn every_command_in_one_pipeline() {
 
 #[test]
 fn what_is_rejected_leaves_the_stream_usable() {
-    let cases: [(&[&str], Rejection); 9] = [
+    let cases: [(&[&str], Rejection); 11] = [
         (&["FLUSHALL"], Rejection::UnknownCommand),
         (&["COMMAND", "DOCS"], Rejection::UnknownCommand),
         (&["INCR", "k"], Rejection::UnknownCommand),
@@ -98,6 +98,8 @@ fn what_is_rejected_leaves_the_stream_usable() {
         (&["SET", "k", "v", "EX", "1"], Rejection::UnsupportedOption),
         (&["DEL"], Rejection::WrongArity),
         (&["PING", "a", "b"], Rejection::WrongArity),
+        (&["ECHO"], Rejection::WrongArity),
+        (&["ECHO", "a", "b"], Rejection::WrongArity),
     ];
     for (arguments, rejection) in cases {
         let mut stream = array(arguments);

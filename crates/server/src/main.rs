@@ -4,6 +4,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::Parser;
 use estrato_engine::Engine;
+use estrato_server::Limits;
 use estrato_server::config::Config;
 use estrato_server::metrics::{self, Metrics};
 use tokio::net::TcpListener;
@@ -63,7 +64,8 @@ async fn serve(config: Config, engine: Arc<Engine>) -> anyhow::Result<()> {
         }
         eprintln!("estrato: shutting down");
     };
-    estrato_server::run(listener, engine, metrics, config.max_connections, shutdown).await
+    let limits = Limits::new(config.max_connections);
+    estrato_server::run(listener, engine, metrics, limits, shutdown).await
 }
 
 async fn bind(address: std::net::SocketAddr) -> anyhow::Result<TcpListener> {

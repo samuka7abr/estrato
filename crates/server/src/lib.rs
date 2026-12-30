@@ -22,8 +22,29 @@ use crate::metrics::Metrics;
 
 /// Requests larger than a connection buffer that can be in memory at once.
 const LARGE_REQUESTS: usize = 8;
+/// The default of [`Limits::patience`].
+const PATIENCE: Duration = Duration::from_secs(30);
 /// How long shutdown waits for clients to take their last replies.
 const GRACE: Duration = Duration::from_secs(5);
+
+/// What the server grants its clients.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Further clients get an error and are disconnected.
+    pub max_connections: usize,
+    /// How long a client may take to receive what it was sent, or to send a
+    /// large request, on top of the time a slow link needs for it.
+    pub patience: Duration,
+}
+
+impl Limits {
+    pub fn new(max_connections: usize) -> Self {
+        Self {
+            max_connections,
+            patience: PATIENCE,
+        }
+    }
+}
 
 /// Serves clients until `shutdown` completes. Then it stops reading, finishes
 /// what was already received, and syncs the engine.
@@ -31,7 +52,7 @@ pub async fn run(
     listener: TcpListener,
     engine: Arc<Engine>,
     metrics: Arc<Metrics>,
-    max_connections: usize,
+    limits: Limits,
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let (commits, committer) = CommitQueue::start(Arc::clone(&engine), Arc::clone(&metrics))
@@ -41,6 +62,9 @@ pub async fn run(
         metrics,
         commits,
         large: Semaphore::new(LARGE_REQUESTS),
+        large_replies: Arc::new(Semaphore::new(conn::LARGE_REPLY_BYTES)),
+        backlog: Arc::new(Semaphore::new(conn::BACKLOG_MIB)),
+        patience: limits.patience,
     });
     let (stop, stopped) = watch::channel(false);
     let mut connections = JoinSet::new();
@@ -62,7 +86,7 @@ pub async fn run(
             }
         };
         while connections.try_join_next().is_some() {}
-        if connections.len() >= max_connections {
+        if connections.len() >= limits.max_connections {
             tokio::spawn(async move {
                 let _ = stream
                     .write_all(b"-ERR max number of clients reached\r\n")
