@@ -262,10 +262,29 @@ pub(crate) fn delete_leftovers(dir: &Path, manifest: &Manifest) -> io::Result<()
 fn delete_logs_below(dir: &Path, oldest_wal: u64) -> io::Result<()> {
     for (number, path) in numbered(dir, "wal")? {
         if number < oldest_wal {
-            fs::remove_file(path)?;
+            remove_gradually(&path)?;
         }
     }
-    crate::wal::sync_parent(&dir.join(manifest::FILE))
+    // The directory is not synced: a log that comes back after a power failure
+    // is below the number in the manifest, and the next open deletes it.
+    Ok(())
+}
+
+/// Removes a file a few megabytes at a time. Freeing a large file in one step
+/// holds the filesystem journal for as long as it takes, and every `fsync` of
+/// the log waits behind it: 45 ms for a 128 MiB log on an ext4 disk mounted
+/// with `discard`.
+///
+/// Only for files that nothing reads any more.
+pub(crate) fn remove_gradually(path: &Path) -> io::Result<()> {
+    const STEP: u64 = 4 << 20;
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    let mut len = file.metadata()?.len();
+    while len > STEP {
+        len -= STEP;
+        file.set_len(len)?;
+    }
+    fs::remove_file(path)
 }
 
 pub(crate) fn log_path(dir: &Path, number: u64) -> PathBuf {

@@ -5,7 +5,7 @@ RUN_DIR = bench/results/raw/$(MACHINE)/$(shell date -u +%Y%m%dT%H%M%SZ)-$(shell 
 
 .PHONY: help
 help: ## List the commands
-	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-8s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
 
 .PHONY: build
 build: ## Build the release binaries
@@ -20,13 +20,21 @@ lint: ## Check format and run clippy
 test: ## Run all tests
 	cargo test --locked
 
+.PHONY: test-comparators
+test-comparators: ## Test the Pebble server of the comparison (needs Go)
+	cd bench/comparators/pebble && go vet ./... && go test ./...
+
 .PHONY: run
 run: ## Run the server with CONFIG
 	cargo run --release --locked -p estrato-server -- --config $(CONFIG)
 
 .PHONY: bench
-bench: build ## Run the benchmarks and draw the charts (QUICK=1 for a short run)
+bench: build ## Compare with Redis, Kvrocks and Pebble, draw charts (QUICK=1: short run)
 	./scripts/bench.py run --out $(RUN_DIR) --machine $(MACHINE) --config $(CONFIG)
+
+.PHONY: charts
+charts: ## Redraw summary and charts of a run (DIR=bench/results/raw/...)
+	./scripts/bench.py report $(DIR)
 
 # BASE is the server binary to compare against, built from the base commit.
 .PHONY: perf-gate

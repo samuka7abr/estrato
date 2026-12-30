@@ -67,6 +67,7 @@ fn plan(common: &Common) -> Plan {
         ramp_every: 1,
         warmup: Duration::ZERO,
         duration: None,
+        sample_secs: 1,
     }
 }
 
@@ -103,6 +104,7 @@ fn mix(run: &cli::Run) -> anyhow::Result<Report> {
     let plan = Plan {
         ramp_step: run.ramp_step,
         ramp_every: run.ramp_every,
+        sample_secs: run.sample_secs.max(1),
         warmup: Duration::from_secs(run.warmup),
         duration: Some(Duration::from_secs(run.duration)),
         ..plan(common)
@@ -154,6 +156,7 @@ fn measure(
             0.0
         },
         latency_us: totals.latency(),
-        timeline: recorder::samples(&timeline),
+        sample_secs: plan.sample_secs,
+        timeline: recorder::samples(&timeline, plan.sample_secs),
     })
 }

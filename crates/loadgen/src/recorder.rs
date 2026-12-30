@@ -17,7 +17,7 @@ fn histogram(significant_digits: u8) -> Histogram<u64> {
         .expect("constant histogram bounds are valid")
 }
 
-/// One histogram per second of the measured time.
+/// One histogram per sample of the measured time.
 pub type Timeline = Arc<Mutex<Vec<Option<Histogram<u64>>>>>;
 
 /// Only requests due inside the window count.
@@ -26,6 +26,8 @@ pub struct Window {
     pub start: Instant,
     /// `None` for a load, which ends with its last key.
     pub end: Option<Instant>,
+    /// Width of each timeline sample, at least 1.
+    pub sample_secs: u64,
 }
 
 impl Window {
@@ -42,7 +44,7 @@ pub struct Recorder {
     errors: u64,
     misses: u64,
     last_reply: Instant,
-    second: usize,
+    sample: usize,
     current: Histogram<u64>,
     timeline: Timeline,
 }
@@ -56,7 +58,7 @@ impl Recorder {
             errors: 0,
             misses: 0,
             last_reply: window.start,
-            second: 0,
+            sample: 0,
             current: histogram(2),
             timeline,
         }
@@ -80,10 +82,10 @@ impl Recorder {
         let latency = u64::try_from(latency).unwrap_or(MAX_LATENCY_US);
         self.total.saturating_record(latency);
 
-        let second = (due - self.window.start).as_secs() as usize;
-        if second != self.second {
+        let sample = ((due - self.window.start).as_secs() / self.window.sample_secs) as usize;
+        if sample != self.sample {
             self.publish();
-            self.second = second;
+            self.sample = sample;
         }
         self.current.saturating_record(latency);
     }
@@ -104,10 +106,10 @@ impl Recorder {
             return;
         }
         let mut timeline = self.timeline.lock().unwrap_or_else(PoisonError::into_inner);
-        if timeline.len() <= self.second {
-            timeline.resize(self.second + 1, None);
+        if timeline.len() <= self.sample {
+            timeline.resize(self.sample + 1, None);
         }
-        timeline[self.second]
+        timeline[self.sample]
             .get_or_insert_with(|| histogram(2))
             .add(&self.current)
             .expect("histograms with the same bounds");
@@ -158,13 +160,13 @@ impl Totals {
     }
 }
 
-pub fn samples(timeline: &Timeline) -> Vec<Sample> {
+pub fn samples(timeline: &Timeline, sample_secs: u64) -> Vec<Sample> {
     let timeline = timeline.lock().unwrap_or_else(PoisonError::into_inner);
     timeline
         .iter()
         .enumerate()
-        .map(|(second, histogram)| Sample {
-            second: second as u64,
+        .map(|(index, histogram)| Sample {
+            second: index as u64 * sample_secs,
             operations: histogram.as_ref().map_or(0, Histogram::len),
             p99_us: histogram.as_ref().map_or(0, |h| h.value_at_quantile(0.99)),
         })
