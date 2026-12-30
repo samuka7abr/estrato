@@ -25,3 +25,7 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | A `GET` of a key with no write pending in its pipeline is served before those writes commit; only its reply waits | Commit before every read | A mixed pipeline costs one commit, not one per write. The price: across clients, keys of one pipeline are not applied one by one in order |
 | 2026-12-30 | `/metrics` is a few lines of HTTP over tokio | hyper or axum | One fixed route, no new dependency |
 | 2026-12-30 | `worker_threads` defaults to one per core | 1 | One worker used less CPU per `GET` in the cloud (5.5 us against 8.7 us with four), but reads run inline and will wait for the disk from stage 3 on; measure again then |
+| 2026-12-30 | The generator polls non-blocking sockets from a few threads | Tokio timers; one thread per connection | Tokio rounds departures to the millisecond; a thread per connection reached 84k ops/s against Redis on 4 shared cores, polling 250k |
+| 2026-12-30 | `make bench` limits the server with a `systemd` user scope | Docker | No root and no image, and the same cgroup files |
+| 2026-12-30 | The CI gate compares base and head in the same job, with `fsync = "interval"` | A stored baseline; `always` | Runners differ between jobs, and the disk would set the size of each group commit |
+| 2026-12-30 | Fixed target of 20,000 ops/s, plus closed-loop runs for maximum throughput | Only one of them | CPU and latency compare at the same rate; throughput needs saturation |

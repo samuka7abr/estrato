@@ -13,7 +13,9 @@ json() {
 field() { printf '  %s: %s,\n' "$(json "$1")" "$(json "$2")"; }
 first() { "$@" 2>/dev/null | head -n 1 || true; }
 
+# A btrfs subvolume shows as `/dev/x[/name]`.
 source_dev=$(df --output=source "$dir" | tail -n 1)
+source_dev=${source_dev%%\[*}
 # The physical disk under a partition, LUKS or LVM volume.
 disk_model=$(lsblk -nso TYPE,MODEL "$source_dev" 2>/dev/null |
 	awk '$1 ~ /disk/ { $1 = ""; print substr($0, 2); exit }' || true)

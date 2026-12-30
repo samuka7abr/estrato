@@ -118,6 +118,7 @@ loadgen run  --scenario a|b|c|absent [--distribution zipfian|uniform --duration 
 
 - `--rate 0` (default) is closed loop, for maximum throughput. With a rate, latency counts from when each request was due, and requests do not wait for earlier replies.
 - Key `i` is `key:<i, 11 digits>0`; absent keys end in `1` (16 bytes). Values are pseudo-random from the seed.
+- A few threads (`--threads`, one per core by default) poll non-blocking sockets and keep their cores busy, so the generator needs cores of its own.
 - The report is the JSON of [`report.rs`](../crates/loadgen/src/report.rs), schema version 1.
 
 ## Results
@@ -127,9 +128,17 @@ bench/results/
   stage-<n>-<cloud|local>.md                    one summary per stage: before and after
   raw/<cloud|local>/<utc>-<git sha>/
     env.json                                    versions, kernel, CPU, governor, disk model
+    settings.json                               parameters, CPU pinning, server configuration
     <db>-<scenario>-run<k>.json                 loadgen report
-    <db>-<scenario>-run<k>.resources.json       cgroup: anon, file, peak, cpu_usec, io bytes
+    <db>-<scenario>-run<k>.resources.json       anon, file, peak, cpu_usec, bytes written
+    summary.md  *.svg                           medians and charts
 ```
+
+`<scenario>` is `load`, `load-1-connection` (for M6), `<a|b|c>-<distribution>` at the target rate, or the same with `-max` in closed loop.
+
+`make bench` ([`scripts/bench.py`](../scripts/bench.py)) runs the server in a `systemd` scope with a memory limit and reads its cgroup; server and generator are pinned to separate cores. On the local machine it refuses to run without the cgroup or the `performance` governor. Settings are variables: `KEYS`, `RATE`, `RUNS`, `DURATION`, `WARMUP`, `MEMORY_MAX`, `FSYNC`, `SERVER_CPUS`, `LOAD_CPUS`, `QUICK=1`.
+
+On pull requests CI builds the base and the head, runs both on the same runner (`make perf-gate`) and fails when the median CPU per operation grows more than 20%.
 
 Cloud numbers are provisional and never share a graph with local ones. `make bench` records the machine, disk model included, with every run.
 
