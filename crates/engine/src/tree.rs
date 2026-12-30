@@ -1,9 +1,9 @@
 //! The levels of the tree, newest to oldest: the active memtable, the frozen
 //! one and the tables. The engine writes the first; the flush thread turns the
-//! second into a table.
+//! second into a table; the compaction thread merges tables.
 
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,10 +11,15 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
+use crate::compaction::Schedule;
 use crate::log_sync::LogSync;
 use crate::manifest::{self, Manifest, TableMeta};
 use crate::sstable::{Table, TableOptions, TableWriter};
 use crate::{Entry, Error, Memtable, Result};
+
+/// A table being written is synced each time it grows by this much, so that the
+/// disk never has a large backlog of it in front of an `fsync` of the log.
+const SYNC_EVERY: usize = 1 << 20;
 
 #[derive(Debug)]
 pub(crate) struct State {
@@ -29,17 +34,17 @@ pub(crate) struct State {
 #[derive(Debug)]
 pub(crate) struct LiveTable {
     pub(crate) meta: TableMeta,
-    table: Table,
+    pub(crate) table: Table,
 }
 
-/// Whether the flush thread has work, and how the last one ended.
+/// Whether the flush thread has work, and what failed in the background.
 #[derive(Debug, Default)]
 struct Flushing {
     busy: bool,
     failure: Option<Error>,
 }
 
-/// What the engine and the flush thread share.
+/// What the engine and its background threads share.
 #[derive(Debug)]
 pub(crate) struct Tree {
     dir: PathBuf,
@@ -47,12 +52,20 @@ pub(crate) struct Tree {
     state: RwLock<State>,
     /// The next number for a log or a table.
     next_file: AtomicU64,
+    /// Held while the list of tables changes, on disk and then in memory. It
+    /// guards the number of the oldest log that the manifest does not cover.
+    oldest_wal: Mutex<u64>,
     pub(crate) log: Arc<LogSync>,
+    pub(crate) schedule: Schedule,
     flushing: Mutex<Flushing>,
     flushed: Condvar,
     pub(crate) flushes: AtomicU64,
     pub(crate) flush_bytes: AtomicU64,
     pub(crate) flush_nanos: AtomicU64,
+    pub(crate) compactions: AtomicU64,
+    pub(crate) compaction_read_bytes: AtomicU64,
+    pub(crate) compaction_written_bytes: AtomicU64,
+    pub(crate) compaction_nanos: AtomicU64,
 }
 
 impl Tree {
@@ -61,6 +74,7 @@ impl Tree {
         table_options: TableOptions,
         tables: Vec<Arc<LiveTable>>,
         next_file: u64,
+        oldest_wal: u64,
         log: Arc<LogSync>,
     ) -> Self {
         Self {
@@ -72,12 +86,18 @@ impl Tree {
                 tables: Arc::new(tables),
             }),
             next_file: AtomicU64::new(next_file),
+            oldest_wal: Mutex::new(oldest_wal),
             log,
+            schedule: Schedule::default(),
             flushing: Mutex::default(),
             flushed: Condvar::new(),
             flushes: AtomicU64::new(0),
             flush_bytes: AtomicU64::new(0),
             flush_nanos: AtomicU64::new(0),
+            compactions: AtomicU64::new(0),
+            compaction_read_bytes: AtomicU64::new(0),
+            compaction_written_bytes: AtomicU64::new(0),
+            compaction_nanos: AtomicU64::new(0),
         }
     }
 
@@ -120,21 +140,17 @@ impl Tree {
     /// Writes the entries of `memtable` as a table, durable when it returns.
     fn write_table(&self, memtable: &Memtable) -> Result<LiveTable> {
         let started = Instant::now();
-        let number = self.new_file_number();
-        let path = table_path(&self.dir, number);
-        let mut writer = TableWriter::create(&path, &self.table_options)?;
+        let mut new = NewTable::create(self)?;
         for (key, entry) in memtable.iter() {
-            writer.add(key, entry)?;
+            new.add(key, entry)?;
         }
-        let table = writer.finish()?;
+        let live = new.finish()?;
         self.flushes.fetch_add(1, Ordering::Relaxed);
-        self.flush_bytes.fetch_add(table.bytes(), Ordering::Relaxed);
+        self.flush_bytes
+            .fetch_add(live.meta.bytes, Ordering::Relaxed);
         self.flush_nanos
             .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        Ok(LiveTable {
-            meta: TableMeta::of(number, &table),
-            table,
-        })
+        Ok(live)
     }
 
     /// Turns `memtable`, which holds the logs below `oldest_wal`, into the
@@ -145,19 +161,45 @@ impl Tree {
     /// flush thread afterwards.
     pub(crate) fn flush(&self, memtable: &Memtable, oldest_wal: u64) -> Result<()> {
         let table = Arc::new(self.write_table(memtable)?);
-        let mut tables = vec![table];
-        tables.extend(self.state().tables.iter().cloned());
+        self.install(Some(oldest_wal), |tables| {
+            let mut next = vec![table];
+            next.extend_from_slice(tables);
+            next
+        })?;
+        delete_logs_below(&self.dir, oldest_wal)?;
+        Ok(())
+    }
+
+    /// Replaces the list of tables, on disk and then in memory. `flushed` says
+    /// that the change is a flush: the logs below it are now in the tables and
+    /// the frozen memtable goes.
+    pub(crate) fn install(
+        &self,
+        flushed: Option<u64>,
+        change: impl FnOnce(&[Arc<LiveTable>]) -> Vec<Arc<LiveTable>>,
+    ) -> Result<()> {
+        let mut oldest_wal = self
+            .oldest_wal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(number) = flushed {
+            *oldest_wal = number;
+        }
+        let tables = change(&self.state().tables);
         Manifest {
             next_file: self.next_file.load(Ordering::Relaxed),
-            oldest_wal,
+            oldest_wal: *oldest_wal,
             tables: tables.iter().map(|live| live.meta.clone()).collect(),
         }
         .store(&self.dir)?;
         self.update(|state| {
             state.tables = Arc::new(tables);
-            state.frozen = None;
+            if flushed.is_some() {
+                state.frozen = None;
+            }
         });
-        delete_logs_below(&self.dir, oldest_wal)?;
+        drop(oldest_wal);
+        self.schedule.tables_changed(flushed.is_some());
         Ok(())
     }
 
@@ -191,6 +233,14 @@ impl Tree {
         self.log.check()
     }
 
+    /// Stops all writes because of what a background thread could not do. The
+    /// next write gets the cause.
+    pub(crate) fn fail(&self, error: Error) {
+        self.log.poison();
+        self.flushing().failure = Some(error);
+        self.schedule.failed();
+    }
+
     fn flushing(&self) -> std::sync::MutexGuard<'_, Flushing> {
         self.flushing.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -204,13 +254,12 @@ impl Tree {
                 Some(frozen) => self.flush(&frozen, oldest_wal),
                 None => Ok(()),
             };
-            let mut flushing = self.flushing();
+            // Poisoned before anyone can see the thread as idle: nothing may
+            // replace the frozen memtable that is not on disk.
             if let Err(error) = outcome {
-                // Poisoned before anyone can see the thread as idle: nothing
-                // may replace the frozen memtable that is not on disk.
-                self.log.poison();
-                flushing.failure = Some(error);
+                self.fail(error);
             }
+            let mut flushing = self.flushing();
             flushing.busy = false;
             drop(flushing);
             self.flushed.notify_all();
@@ -287,11 +336,76 @@ pub(crate) fn remove_gradually(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
+/// A table being written, under a number of its own. Dropped before
+/// [`NewTable::finish`] returns it, it leaves no file behind.
+pub(crate) struct NewTable {
+    number: u64,
+    writer: TableWriter,
+    /// A second handle, to sync what the writer has handed to the kernel.
+    file: File,
+    unsynced: usize,
+    unfinished: Unfinished,
+}
+
+/// The path of a table that is not finished, deleted when this is dropped.
+struct Unfinished(Option<PathBuf>);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            // Best effort: the manifest does not list it, so the next open
+            // deletes what stays.
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+impl NewTable {
+    pub(crate) fn create(tree: &Tree) -> Result<Self> {
+        let number = tree.new_file_number();
+        let path = table_path(&tree.dir, number);
+        let writer = TableWriter::create(&path, &tree.table_options)?;
+        let unfinished = Unfinished(Some(path.clone()));
+        Ok(Self {
+            number,
+            writer,
+            file: File::open(path)?,
+            unsynced: 0,
+            unfinished,
+        })
+    }
+
+    /// Keys go in ascending order.
+    pub(crate) fn add(&mut self, key: &[u8], entry: &Entry) -> Result<()> {
+        self.writer.add(key, entry)?;
+        self.unsynced += key.len()
+            + match entry {
+                Entry::Value(value) => value.len(),
+                Entry::Tombstone => 0,
+            };
+        if self.unsynced >= SYNC_EVERY {
+            self.file.sync_data()?;
+            self.unsynced = 0;
+        }
+        Ok(())
+    }
+
+    /// The table, durable, ready to go into the manifest.
+    pub(crate) fn finish(mut self) -> Result<LiveTable> {
+        let table = self.writer.finish()?;
+        self.unfinished.0 = None;
+        Ok(LiveTable {
+            meta: TableMeta::of(self.number, &table),
+            table,
+        })
+    }
+}
+
 pub(crate) fn log_path(dir: &Path, number: u64) -> PathBuf {
     dir.join(format!("{number:06}.wal"))
 }
 
-fn table_path(dir: &Path, number: u64) -> PathBuf {
+pub(crate) fn table_path(dir: &Path, number: u64) -> PathBuf {
     dir.join(format!("{number:06}.sst"))
 }
 
