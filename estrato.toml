@@ -6,6 +6,7 @@ data_dir = "data"
 
 memtable_mb = 32
 block_cache_mb = 64
+table_memory_mb = 64         # indexes and filters; the rest comes through the cache
 block_size_kb = 4
 bloom_bits_per_key = 10      # 0 turns the filter off
 fsync = "always"             # or "interval"

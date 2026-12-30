@@ -25,6 +25,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub memtable_mb: usize,
     pub block_cache_mb: usize,
+    /// Most memory for the indexes and filters of the tables.
+    pub table_memory_mb: usize,
     pub block_size_kb: usize,
     pub bloom_bits_per_key: u8,
     pub fsync: Fsync,
@@ -49,6 +51,7 @@ impl Default for Config {
             data_dir: "data".into(),
             memtable_mb: options.memtable_bytes >> 20,
             block_cache_mb: options.block_cache_bytes >> 20,
+            table_memory_mb: options.table_memory_bytes >> 20,
             block_size_kb: options.block_bytes >> 10,
             bloom_bits_per_key: options.bloom_bits_per_key,
             fsync: Fsync::Always,
@@ -81,6 +84,7 @@ impl Config {
         let options = Options {
             memtable_bytes: self.memtable_mb << 20,
             block_cache_bytes: self.block_cache_mb << 20,
+            table_memory_bytes: self.table_memory_mb << 20,
             block_bytes: self.block_size_kb << 10,
             bloom_bits_per_key: self.bloom_bits_per_key,
             fsync: match self.fsync {

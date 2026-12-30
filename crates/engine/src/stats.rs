@@ -19,6 +19,8 @@ pub struct Stats {
     pub tables: u64,
     pub table_bytes: u64,
     pub block_cache_bytes: u64,
+    /// Indexes and filters held in memory.
+    pub table_memory_bytes: u64,
     pub block_cache_hits_total: u64,
     pub block_cache_misses_total: u64,
     pub bloom_negatives_total: u64,

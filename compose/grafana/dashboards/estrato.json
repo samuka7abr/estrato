@@ -266,6 +266,15 @@
           "expr": "estrato_block_cache_bytes",
           "legendFormat": "block cache",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "estrato_table_memory_bytes",
+          "legendFormat": "index and filters",
+          "refId": "C"
         }
       ],
       "id": 6,
