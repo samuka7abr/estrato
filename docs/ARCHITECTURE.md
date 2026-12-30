@@ -105,9 +105,20 @@ A merge keeps the newest version of each key and, if the oldest table is among t
 
 ## Protocol
 
-RESP2 arrays of bulk strings, plus inline `PING`. Commands: `GET`, `SET key value`, `DEL key...`, `PING [message]`. Anything else, including `SET` options, gets an error reply and the connection stays open. So does an oversized key or value, which is discarded as it arrives. A stream that is not RESP, or an inline command other than `PING`, closes the connection. `DEL` takes at most 4096 keys. Replies leave in request order, and a client reads its own writes within a pipeline: a `GET` of a key with a write pending in the same pipeline waits for it. A `GET` of another key may be answered from the state before those writes commit.
+RESP2 arrays of bulk strings, plus inline `PING`. Commands: `GET`, `SET key value`, `DEL key...`, `PING [message]`, `ECHO message` (which `redis-cli --pipe` ends with). Anything else, including `SET` options, gets an error reply and the connection stays open. So does an oversized key or value, which is discarded as it arrives. A stream that is not RESP, or an inline command other than `PING`, closes the connection. `DEL` takes at most 4096 keys. Replies leave in request order, and a client reads its own writes within a pipeline: a `GET` of a key with a write pending in the same pipeline waits for it. A `GET` of another key may be answered from the state before those writes commit.
 
-Memory is capped: 64 KiB per connection buffer, 8 slots for larger requests, 8 MiB queued for the commit thread and `max_connections` clients.
+Memory is capped, also against clients that misbehave:
+
+| What | Cap |
+| --- | --- |
+| Buffers of a connection | requests up to 64 KiB, replies sent at 32 KiB; larger empty buffers are given back |
+| Requests larger than that | 8 slots, shared |
+| Values over 16 KiB being sent | 16 MiB, shared |
+| Requests sent before their replies are read | 32 MiB, shared |
+| Writes queued for the commit thread | 8 MiB |
+| Clients | `max_connections` |
+
+A client that takes a reply, or sends a large request, more slowly than 256 KiB/s is disconnected after 30 s. A client that writes its whole pipeline before reading is read while it is being answered, so neither side waits on the other until the backlog budget is full.
 
 ## Metrics
 
@@ -116,7 +127,7 @@ Served at `metrics_listen` on `/metrics`; names are in [`metrics::names`](../cra
 | Metric | Type |
 | --- | --- |
 | `estrato_commands_total{command}`, `estrato_command_errors_total{command}` | counter |
-| `estrato_command_duration_seconds{command}` | histogram |
+| `estrato_command_duration_seconds{command}` | histogram of service time: the wait for the socket is not in it |
 | `estrato_connections` | gauge |
 | `estrato_group_commit_writes` | histogram |
 | `estrato_resident_memory_bytes{kind="anon"\|"file"}` | gauge, from `/proc/self/status` |

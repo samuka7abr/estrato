@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use estrato_engine::{Engine, Options};
+use estrato_server::Limits;
 use estrato_server::metrics::{self, Metrics};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -25,6 +26,10 @@ struct Server {
 }
 
 async fn start(max_connections: usize) -> Server {
+    start_with(Limits::new(max_connections)).await
+}
+
+async fn start_with(limits: Limits) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let engine = Arc::new(Engine::open(dir.path(), Options::default()).unwrap());
     let metrics = Arc::new(Metrics::default());
@@ -35,7 +40,7 @@ async fn start(max_connections: usize) -> Server {
         listener,
         Arc::clone(&engine),
         Arc::clone(&metrics),
-        max_connections,
+        limits,
         async move {
             let _ = stopped.await;
         },
@@ -282,6 +287,112 @@ async fn shutdown_closes_idle_clients_and_returns() {
         .unwrap()
         .unwrap();
     expect_closed(&mut client).await;
+}
+
+/// The `redis-py` way: the whole pipeline is written before the first reply is
+/// read, and both the requests and the replies are far larger than what the
+/// sockets hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipeline_written_whole_before_reading_is_answered() {
+    let server = start(16).await;
+    let mut client = connect(&server).await;
+    let value = vec![b'v'; 1024];
+    exchange(&mut client, array(&[b"SET", b"k", &value]), b"+OK\r\n").await;
+
+    let count = 200_000;
+    let request = array(&[b"GET", b"k"]).repeat(count);
+    timeout(PATIENCE, client.write_all(&request))
+        .await
+        .expect("the server stopped reading")
+        .unwrap();
+    let reply = bulk(&value);
+    let mut got = vec![0; reply.len()];
+    for i in 0..count {
+        timeout(PATIENCE, client.read_exact(&mut got))
+            .await
+            .expect("no reply")
+            .unwrap();
+        assert!(got == reply, "reply {i}");
+    }
+}
+
+/// Clients that ask for large values and never read them share one budget,
+/// lose their connections and hold up nobody for long.
+#[tokio::test(flavor = "multi_thread")]
+async fn clients_that_do_not_read_are_disconnected() {
+    let server = start_with(Limits {
+        patience: Duration::from_millis(200),
+        ..Limits::new(64)
+    })
+    .await;
+    let value = vec![b'v'; estrato_engine::MAX_VALUE_LEN];
+    let mut client = connect(&server).await;
+    exchange(&mut client, array(&[b"SET", b"big", &value]), b"+OK\r\n").await;
+
+    let mut stuck = Vec::new();
+    // More than the sockets can absorb, and more clients than the budget for
+    // large replies has room for.
+    for _ in 0..20 {
+        let mut client = connect(&server).await;
+        let request = array(&[b"GET", b"big"]).repeat(32);
+        client.write_all(&request).await.unwrap();
+        stuck.push(client);
+    }
+    exchange(&mut client, array(&[b"GET", b"big"]), &bulk(&value)).await;
+    // Reading any of them now would make it a client that reads again: wait
+    // for the server to have closed all but ours.
+    let closed = async {
+        while !server
+            .metrics
+            .render(&server.engine.stats())
+            .contains("\nestrato_connections 1\n")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(PATIENCE, closed).await.expect("still connected");
+    for mut client in stuck {
+        // What was on the way arrives, and then the end.
+        let mut rest = Vec::new();
+        let _ = timeout(PATIENCE, client.read_to_end(&mut rest))
+            .await
+            .expect("still open");
+        assert!(rest.len() < 32 * value.len(), "{}", rest.len());
+    }
+}
+
+/// A large request that trickles in gives its slot up, so the next one gets it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_request_that_trickles_loses_its_slot() {
+    let server = start_with(Limits {
+        patience: Duration::from_millis(200),
+        ..Limits::new(64)
+    })
+    .await;
+    let header = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$100000\r\n";
+    let mut slow = Vec::new();
+    for _ in 0..8 {
+        let mut client = connect(&server).await;
+        client.write_all(header).await.unwrap();
+        slow.push(client);
+    }
+    let mut client = connect(&server).await;
+    let value = vec![b'v'; 100_000];
+    exchange(&mut client, array(&[b"SET", b"k", &value]), b"+OK\r\n").await;
+    for mut client in slow {
+        expect_closed(&mut client).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn echo_answers_with_its_argument() {
+    let server = start(16).await;
+    let mut client = connect(&server).await;
+    let mut request = array(&[b"SET", b"k", b"v"]);
+    request.extend(array(&[b"ECHO", b"the end"]));
+    let mut expected = b"+OK\r\n".to_vec();
+    expected.extend(bulk(b"the end"));
+    exchange(&mut client, request, &expected).await;
 }
 
 async fn scrape(address: SocketAddr, path: &str) -> String {

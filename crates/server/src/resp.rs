@@ -25,6 +25,8 @@ const MAX_INLINE_LEN: usize = 4 << 10;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Ping(Option<Bytes>),
+    /// What `redis-cli --pipe` ends with.
+    Echo(Bytes),
     Get(Bytes),
     Set { key: Bytes, value: Bytes },
     Del(Vec<Bytes>),
@@ -77,6 +79,7 @@ pub struct Parser {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Name {
     Ping,
+    Echo,
     Get,
     Set,
     Del,
@@ -216,7 +219,7 @@ impl Partial {
         let (limit, rejection) = match (self.seen, self.name) {
             // The command name. The longest known one has four bytes.
             (0, _) => (4, Rejection::UnknownCommand),
-            (_, Some(Name::Ping)) => (MAX_VALUE_LEN, Rejection::ValueTooLarge),
+            (_, Some(Name::Ping | Name::Echo)) => (MAX_VALUE_LEN, Rejection::ValueTooLarge),
             (2, Some(Name::Set)) => (MAX_VALUE_LEN, Rejection::ValueTooLarge),
             _ => (MAX_KEY_LEN, Rejection::KeyTooLarge),
         };
@@ -265,6 +268,11 @@ impl Partial {
                 None
             };
             (Name::Del, rejected)
+        } else if is("echo") {
+            (
+                Name::Echo,
+                (self.total != 2).then_some(Rejection::WrongArity),
+            )
         } else if is("ping") {
             (
                 Name::Ping,
@@ -294,6 +302,7 @@ impl Partial {
         // The arity check guarantees the arguments of each command.
         let command = match (self.name, self.first, self.value) {
             (Some(Name::Ping), message, _) => Command::Ping(message),
+            (Some(Name::Echo), Some(message), _) => Command::Echo(message),
             (Some(Name::Get), Some(key), _) => Command::Get(key),
             (Some(Name::Set), Some(key), Some(value)) => Command::Set { key, value },
             (Some(Name::Del), ..) => Command::Del(self.keys),
