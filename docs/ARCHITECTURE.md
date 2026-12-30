@@ -81,7 +81,9 @@ Tables are listed **newest first**, and reads search them in that order. Entries
 
 ## Protocol
 
-RESP2 arrays of bulk strings, plus inline `PING`. Commands: `GET`, `SET key value`, `DEL key...`, `PING [message]`. Anything else, including `SET` options, gets an error reply and the connection stays open. So does an oversized key or value, which is discarded as it arrives. A stream that is not RESP closes the connection. Replies leave in request order, and a client reads its own writes within a pipeline.
+RESP2 arrays of bulk strings, plus inline `PING`. Commands: `GET`, `SET key value`, `DEL key...`, `PING [message]`. Anything else, including `SET` options, gets an error reply and the connection stays open. So does an oversized key or value, which is discarded as it arrives. A stream that is not RESP, or an inline command other than `PING`, closes the connection. `DEL` takes at most 4096 keys. Replies leave in request order, and a client reads its own writes within a pipeline: a `GET` of a key with a write pending in the same pipeline waits for it. A `GET` of another key may be answered from the state before those writes commit.
+
+Memory is capped: 64 KiB per connection buffer, 8 slots for larger requests, 8 MiB queued for the commit thread and `max_connections` clients.
 
 ## Metrics
 

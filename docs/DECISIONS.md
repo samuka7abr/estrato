@@ -20,3 +20,6 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | `bytes::Bytes` in the engine API | `Vec<u8>` | Values go from memtable or cache to the socket without a copy |
 | 2026-12-30 | Merge with green CI | Waiting for review | The author audits afterwards |
 | 2026-12-30 | `make bench` records the machine as `cloud` inside a virtual machine and `local` otherwise | A flag to remember | Cloud numbers cannot pass as official ones by accident |
+| 2026-12-30 | A `GET` of a key with no write pending in its pipeline is served before those writes commit; only its reply waits | Commit before every read | A mixed pipeline costs one commit, not one per write. The price: across clients, keys of one pipeline are not applied one by one in order |
+| 2026-12-30 | `/metrics` is a few lines of HTTP over tokio | hyper or axum | One fixed route, no new dependency |
+| 2026-12-30 | `worker_threads` defaults to one per core | 1 | One worker used less CPU per `GET` in the cloud (5.5 us against 8.7 us with four), but reads run inline and will wait for the disk from stage 3 on; measure again then |
