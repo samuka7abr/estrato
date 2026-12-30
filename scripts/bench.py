@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 from benchlib import databases, machine, report
@@ -32,6 +33,12 @@ SCENARIOS = "load,a,b,c,absent,memtier,ladder,ramp,soak"
 # A step with a p99 above this ends the ramp.
 RAMP_BROKEN_US = 100_000
 MEMTIER_IMAGE = "redislabs/memtier_benchmark:2.2.0"
+# memtier appends the number with no padding, so a prefix of digits would name
+# keys of the dataset. The colon makes every key absent while it still sorts
+# between two of them, inside the range of the tables.
+MEMTIER_KEY_PREFIX = "key:00000000:"
+# The gate writes through flushes, compactions and filters with small memtables.
+GATE_MEMTABLE_MB = 2
 
 
 def setting(name, default, quick=None):
@@ -172,6 +179,7 @@ class Target:
         name = f"{scenario}-zipfian-max"
         if name not in self.maximum:
             server = self.running()
+            self.warm_up(server, self.mix(scenario, "zipfian"))
             probe = loadgen(self.bench.loadgen, self.bench.load_cpus, server,
                             self.bench.work / "probe.json", *self.mix(scenario, "zipfian"),
                             "--duration", self.bench.max_duration)
@@ -194,8 +202,10 @@ class Target:
         common = ["load", "--keys", b.keys, "--value-size", b.value_size]
         if recorded and b.fsync == "always":
             def single():
-                self.measure(self.start(fresh=True), "load-1-connection", 1, 0, "load", "--keys",
-                             b.m6_keys, "--value-size", b.value_size, "--connections", 1)
+                for run in range(1, b.runs + 1):
+                    self.measure(self.start(fresh=True), "load-1-connection", run, 0, "load",
+                                 "--keys", b.m6_keys, "--value-size", b.value_size,
+                                 "--connections", 1)
             self.guarded("load-1-connection", single)
 
         def load():
@@ -232,25 +242,28 @@ class Target:
 
         def step():
             server = self.running()
+            mix = self.mix("absent", "uniform")
+            self.warm_up(server, mix)
             if "absent-uniform-max" not in self.maximum:
-                self.measure(server, "absent-uniform-max", 1, 0, *self.mix("absent", "uniform"),
+                self.measure(server, "absent-uniform-max", 1, 0, *mix,
                              "--duration", b.max_duration)
             threads = max(1, min(len(b.load_cpus) or os.cpu_count(), b.connections))
-            say(f"{self.db.name} memtier")
             cpus = ["--cpuset-cpus", ",".join(map(str, b.load_cpus))] if b.load_cpus else []
-            # Numbers of 1 to KEYS after a prefix of our keys: never a match, and
-            # inside the key range of the tables.
-            docker("run", "--rm", "--network", "host", *cpus,
-                   "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{b.out}:/out:Z", MEMTIER_IMAGE,
-                   "-s", "127.0.0.1", "-p", server.port, "--protocol", "redis", "-t", threads,
-                   "-c", max(1, b.connections // threads), "--ratio", "0:1",
-                   "--key-prefix", "key:00000", "--key-maximum", b.keys, "--key-pattern", "R:R",
-                   "--test-time", b.max_duration, "--hide-histogram",
-                   "--json-out-file", f"/out/memtier-{self.db.name}.json")
-            if not server.alive():
-                raise Died(f"{server.death()} during memtier")
-            stats = json.loads((b.out / f"memtier-{self.db.name}.json").read_text())
-            self.record("memtier", 1, ops=stats["ALL STATS"]["Totals"]["Ops/sec"])
+            for run in range(1, b.runs + 1):
+                say(f"{self.db.name} memtier run {run}")
+                out = f"memtier-{self.db.name}-run{run}.json"
+                docker("run", "--rm", "--network", "host", *cpus,
+                       "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{b.out}:/out:Z",
+                       MEMTIER_IMAGE, "-s", "127.0.0.1", "-p", server.port, "--protocol", "redis",
+                       "-t", threads, "-c", max(1, b.connections // threads), "--ratio", "0:1",
+                       "--key-prefix", MEMTIER_KEY_PREFIX, "--key-maximum", b.keys,
+                       "--key-pattern", "R:R", "--test-time", b.max_duration, "--hide-histogram",
+                       "--json-out-file", f"/out/{out}")
+                if not server.alive():
+                    raise Died(f"{server.death()} during memtier")
+                totals = json.loads((b.out / out).read_text())["ALL STATS"]["Totals"]
+                self.record("memtier", run, ops=totals["Ops/sec"], misses=totals.get("Misses/sec"),
+                            hits=totals.get("Hits/sec"))
         self.guarded("memtier", step)
 
     def ladder(self):
@@ -272,8 +285,9 @@ class Target:
 
         def step():
             increase = max(1, int(self.max_throughput("b") / b.ramp_steps))
-            server = self.running()
+            server = self.start()
             mix = self.mix("b", "zipfian")
+            self.warm_up(server, mix)
             # The maximum of the closed loop is not the limit: a pipeline batches
             # better, so the rate goes on up to three times it.
             for number in range(1, 3 * b.ramp_steps + 1):
@@ -290,10 +304,12 @@ class Target:
 
         def step():
             rate = max(1, int(self.max_throughput("a") * 0.7))
-            self.measure(self.running(), "soak", 1, rate, *self.mix("a", "zipfian"),
-                         "--rate", rate, "--duration", b.soak_duration,
-                         "--sample-secs", max(1, b.soak_duration // 720),
-                         interval=max(1, b.soak_duration // 3600))
+            server = self.start()
+            mix = self.mix("a", "zipfian")
+            self.warm_up(server, mix, "--rate", rate)
+            # Sampled each second, to tell the seconds with compaction apart.
+            self.measure(server, "soak", 1, rate, *mix, "--rate", rate,
+                         "--duration", b.soak_duration, "--sample-secs", 1)
         self.guarded("soak", step)
 
     def without_bloom(self):
@@ -415,7 +431,7 @@ def run(args):
     bench.out.mkdir(parents=True, exist_ok=True)
     bench.work.mkdir(parents=True, exist_ok=True)
     bench.check()
-    all_databases = databases.all_databases(bench.config)
+    all_databases = databases.all_databases(bench.config, bench.keys, bench.value_size)
     if set(bench.databases) - set(all_databases):
         fail(f"DBS takes {', '.join(all_databases)}")
     chosen = [all_databases[name] for name in bench.databases]
@@ -471,17 +487,32 @@ def start_process(binary, work, config, cpus=()):
     """One estrato process on a fresh data directory, with no limit."""
     work = Path(work)
     data = fresh_directory(work / "data")
-    port = free_port()
+    port, metrics_port = free_port(), free_port()
     (work / "server.toml").write_text(override(config, {
         "listen": f'"127.0.0.1:{port}"',
-        "metrics_listen": f'"127.0.0.1:{free_port()}"',
+        "metrics_listen": f'"127.0.0.1:{metrics_port}"',
         "data_dir": json.dumps(str(data)),
         # `interval`: the disk of a shared runner would set the size of each
         # group commit, and with it the CPU per write.
         "fsync": '"interval"',
+        "memtable_mb": setting("GATE_MEMTABLE_MB", GATE_MEMTABLE_MB),
     }))
     argv = [str(Path(binary).resolve()), "--config", str(work / "server.toml")]
-    return Process(argv, port, data, work / "server.log", cpus)
+    server = Process(argv, port, data, work / "server.log", cpus)
+    server.metrics_port = metrics_port
+    return server
+
+
+def exercised(server):
+    """Fails a gate whose load never reached the parts of the store it guards."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url = f"http://127.0.0.1:{server.metrics_port}/metrics"
+    with opener.open(url, timeout=10) as response:
+        text = response.read().decode()
+    for name in ("estrato_compactions_total", "estrato_bloom_negatives_total"):
+        match = re.search(rf"(?m)^{name}(?:\{{.*\}})? (\S+)", text)
+        if not match or float(match.group(1)) == 0:
+            raise ServerError(f"the load of the gate left {name} at zero")
 
 
 def gate(args):
@@ -489,12 +520,16 @@ def gate(args):
     rate = setting("GATE_RATE", 10_000)
     runs = setting("GATE_RUNS", 5)
     duration = setting("GATE_DURATION", 8)
-    scenarios = setting("GATE_SCENARIOS", "a,c").split(",")
+    scenarios = setting("GATE_SCENARIOS", "a,c,absent").split(",")
     server_cpus, load_cpus = machine.default_pinning()
-    config = ROOT / "estrato.toml"
+    # Each side reads its own file: a key that only one of them knows would keep
+    # the other from starting.
+    configs = {"head": ROOT / "estrato.toml",
+               "base": Path(args.base_config or ROOT / "estrato.toml")}
 
-    def cpu_per_op(binary, work):
-        server = start_process(binary, work, config, server_cpus)
+    def cpu_per_op(side, work):
+        binary = getattr(args, side)
+        server = start_process(binary, work, configs[side], server_cpus)
         try:
             common = ["--keys", keys, "--connections", 32]
             result = loadgen(args.loadgen, load_cpus, server, work / "load.json", "load", *common)
@@ -510,6 +545,8 @@ def gate(args):
                 costs[scenario] = resources["cpu_usec_per_op"]
             if errors:
                 raise ServerError(f"{errors} errors from {binary}")
+            if side == "head":
+                exercised(server)
             return costs
         finally:
             server.stop()
@@ -521,22 +558,16 @@ def gate(args):
             with open(summary, "a") as out:
                 out.write(text + "\n")
 
+    (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         work = Path(tmp)
-        try:
-            start_process(args.base, work, config).stop()
-        except (ServerError, OSError) as error:
-            publish("Performance gate skipped: the base commit has no server that answers.")
-            print(error)
-            return
-
         costs = {"base": [], "head": []}
         try:
             for k in range(runs):
                 # Alternate the order, so a drifting runner hits both alike.
                 for side in ("base", "head") if k % 2 == 0 else ("head", "base"):
                     say(f"{side} run {k + 1}")
-                    costs[side].append(cpu_per_op(getattr(args, side), work))
+                    costs[side].append(cpu_per_op(side, work))
         except (ServerError, OSError) as error:
             fail(str(error))
 
@@ -568,6 +599,7 @@ def main():
     command = commands.add_parser("gate")
     command.add_argument("--base", required=True, help="server binary of the base commit")
     command.add_argument("--head", required=True, help="server binary of this commit")
+    command.add_argument("--base-config", help="estrato.toml of the base commit")
     command.add_argument("--loadgen", default=str(ROOT / "target/release/loadgen"))
     command.set_defaults(action=gate)
     args = parser.parse_args()

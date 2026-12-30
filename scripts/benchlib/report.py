@@ -1,13 +1,21 @@
 """summary.md and the charts, from the files a run left behind. It reads only
 the directory, so an interrupted benchmark can still be reported."""
 
+import bisect
 import json
 import statistics
 from pathlib import Path
 
 from . import charts
+from .databases import budget, comparator_cache, outside_cache, parse_size, table_metadata
 
 MIB = 2**20
+# A fixed-rate run whose requests left later than this measures the generator.
+LATE_US = 1_000
+# A generator thread this busy may be what limits the throughput.
+BUSY = 0.9
+# Seconds of each kind that a p99 comparison needs.
+M5_SECONDS = 10
 
 
 def load_records(out):
@@ -65,6 +73,19 @@ def memory(name):
     return lambda r: r["resources"][name] / MIB if r.get("resources") else None
 
 
+def generator_notes(records):
+    """What says that the load generator, not the server, may set the numbers."""
+    reports = [r["report"] for r in records if valid(r)]
+    notes = []
+    late = [p["send_delay_us"]["p99"] for p in reports if p.get("send_delay_us")]
+    if late and max(late) > LATE_US:
+        notes.append(f"generator late (p99 {max(late):,} µs)")
+    busy = max((p.get("generator_busy", 0) for p in reports), default=0)
+    if busy > BUSY:
+        notes.append(f"generator {busy:.0%} busy")
+    return notes
+
+
 def note(records):
     notes = []
     for died in sorted({r["died"] for r in records if r.get("died")}):
@@ -75,9 +96,40 @@ def note(records):
     hot = sum(1 for r in records if r.get("resources") and r["resources"]["thermal_throttle_events"])
     if hot:
         notes.append(f"{hot} throttled")
+    notes += generator_notes(records)
     if any(valid(r) and r["rate"] and throughput(r) < 0.99 * r["rate"] for r in records):
         notes.append("saturated: latency is not at the target rate")
     return ", ".join(notes)
+
+
+def anon_growth(samples):
+    """M2: how much higher anonymous memory peaks in minutes 55 to 60 than in
+    minutes 15 to 20. None for a shorter run."""
+    def peak(first, last):
+        return max((s["anon"] for s in samples if first * 60 <= s["second"] <= last * 60),
+                   default=0)
+    early, late = peak(15, 20), peak(55, 60)
+    if not early or not late or samples[-1]["second"] < 3600 - 60:
+        return None
+    return late / early - 1
+
+
+def compaction_split(report, samples):
+    """The p99 of each second of a run, apart for those with compaction work."""
+    start = report["window_start_unix_ms"] / 1000
+    intervals = [(a["unix"], b["unix"],
+                  any(now > before for now, before in zip(b["compaction_work"],
+                                                          a["compaction_work"])))
+                 for a, b in zip(samples, samples[1:])
+                 if a.get("compaction_work") and b.get("compaction_work")]
+    starts = [interval[0] for interval in intervals]
+    during, outside = [], []
+    for sample in report["timeline"]:
+        middle = start + sample["second"] + report["sample_secs"] / 2
+        at = bisect.bisect_left(starts, middle) - 1
+        if sample["operations"] and at >= 0 and middle <= intervals[at][1]:
+            (during if intervals[at][2] else outside).append(sample["p99_us"])
+    return during, outside
 
 
 def table(head, rows):
@@ -139,10 +191,11 @@ class Report:
                          cell(metric(records, latency("p99"))),
                          cell(metric(records, amplification("write_bytes")), 2),
                          cell(metric(records, amplification("data_bytes")), 2),
-                         cell(metric(records, memory("anon_max"))), note(records)])
+                         cell(metric(records, memory("anon_max"))),
+                         cell(metric(records, memory("file_max"))), note(records)])
         self.section("Ingest", ["Database", "Runs", "ops/s", "CPU µs/op", "p99 µs",
                                 "Bytes written per byte", "Bytes on disk per byte",
-                                "anon MiB", "Note"], rows)
+                                "anon MiB", "file MiB", "Note"], rows)
         self.bar_chart("ingest", "Ingest throughput, ops/s", ["load"], throughput)
         self.bar_chart("write-amplification", "Bytes written per byte of key and value",
                        ["load"], amplification("write_bytes"))
@@ -157,7 +210,12 @@ class Report:
                       f"{self.settings['connections']} connections ops/s", "Ratio"], rows)
 
     def mixes(self):
-        head = ["Scenario", "Database", "Runs", "ops/s", "CPU µs/op", "p50 µs", "p99 µs",
+        cores = len(self.settings.get("server_cpus") or [])
+
+        def per_core(r):
+            return throughput(r) / cores if cores else None
+
+        head = ["Scenario", "Database", "Runs", "ops/s", "ops/s per core", "CPU µs/op", "p50 µs", "p99 µs",
                 "p99.9 µs", "Max µs", "anon MiB", "file MiB", "Note"]
         at_rate = self.scenarios(lambda s: s.startswith(("a-", "b-", "c-", "absent-"))
                                  and not s.endswith("-max"))
@@ -169,7 +227,8 @@ class Report:
                 for db, records in self.of(scenario).items():
                     rows.append([
                         scenario, db, f"{sum(map(valid, records))}/{len(records)}",
-                        cell(metric(records, throughput)), cell(metric(records, cpu), 2),
+                        cell(metric(records, throughput)), cell(metric(records, per_core)),
+                        cell(metric(records, cpu), 2),
                         *(cell(metric(records, latency(q))) for q in ("p50", "p99", "p999", "max")),
                         cell(metric(records, memory("anon_max"))),
                         cell(metric(records, memory("file_max"))), note(records),
@@ -214,8 +273,8 @@ class Report:
             calm = [r["rate"] for r in steps
                     if valid(r) and throughput(r) >= 0.99 * r["rate"] and latency("p99")(r) <= 10_000]
             died = [r for r in records if r.get("died")]
-            rows.append([db, f"{max(calm):,}" if calm else "-", f"{steps[-1]['rate']:,}",
-                         note(died)])
+            why = ", ".join(filter(None, [note(died), *generator_notes(steps)]))
+            rows.append([db, f"{max(calm):,}" if calm else "-", f"{steps[-1]['rate']:,}", why])
         self.section("Ramp (scenario B)",
                      ["Database", "Highest rate held with p99 up to 10 ms",
                       "Rate where the ramp ended", "Note"], rows)
@@ -233,18 +292,14 @@ class Report:
                     continue
                 samples = r["resources"]["samples"]
                 series[db] = [(s["second"] / 60, s["anon"] / MIB) for s in samples]
-                end = samples[-1]["second"] if samples else 0
-                # M2: growth between the first quarter and the end of the run.
-                early = max((s["anon"] for s in samples if end / 4 <= s["second"] <= end / 2),
-                            default=0)
-                late = max((s["anon"] for s in samples if s["second"] > end / 2), default=0)
+                growth = anon_growth(samples)
                 rows.append([db, f"{r['report']['duration_secs'] / 3600:.2f}", f"{r['rate']:,}",
                              cell(spread([latency('p99')(r)])),
                              f"{r['resources']['anon_max'] / MIB:,.0f}",
-                             f"{(late / early - 1):+.1%}" if early else "-", note(records)])
+                             "-" if growth is None else f"{growth:+.1%}", note(records)])
         self.section("Soak (scenario A at 70% of the maximum)",
                      ["Database", "Hours", "ops/s", "p99 µs", "anon MiB peak",
-                      "Growth after the first quarter", "Note"], rows)
+                      "Growth, minute 15 to 60", "Note"], rows)
         if series:
             title = "Anonymous memory during the soak"
             self.draw("soak-memory", title,
@@ -264,6 +319,93 @@ class Report:
         self.section("Cross-check with memtier_benchmark (reads of absent keys, closed loop)",
                      ["Database", "loadgen ops/s", "memtier ops/s", "Difference"], rows)
 
+    # Targets of docs/REQUIREMENTS.md that one database can answer alone.
+
+    def estrato(self, scenario):
+        return self.of(scenario).get("estrato", [])
+
+    def m1(self):
+        records = self.estrato("load") + self.estrato("soak")
+        if not records:
+            return "no load or soak", "not measured"
+        died = [r for r in records if r.get("died")]
+        errors = sum(r["report"]["errors"] for r in records if "report" in r)
+        if died or errors:
+            measured = died[0]["died"].splitlines()[0] if died else f"{errors} errors"
+            return measured, "fail"
+        keys, size = self.settings["keys"], self.settings["value_size"]
+        data = keys * (16 + size)
+        seconds = max((r["report"]["duration_secs"] for r in self.estrato("soak")), default=0)
+        measured = f"{data / 1e9:.1f} GB, {self.settings['memory']}, {seconds / 60:.0f} min of soak"
+        met = data >= 5e9 and parse_size(self.settings["memory"]) <= 256 * MIB and seconds >= 3600
+        return measured, "pass" if met else "not measured"
+
+    def m2(self):
+        records = [r for r in self.estrato("load") + self.estrato("soak") if r.get("resources")]
+        soaks = [r for r in self.estrato("soak") if r.get("resources")]
+        if not soaks:
+            return "no soak", "not measured"
+        peak = max(r["resources"]["anon_max"] for r in records) / MIB
+        growth = anon_growth(soaks[0]["resources"]["samples"])
+        if growth is None:
+            return f"peak {peak:,.0f} MiB, under an hour", "fail" if peak > 230 else "not measured"
+        met = peak <= 230 and growth <= 0.05
+        return f"peak {peak:,.0f} MiB, growth {growth:+.1%}", "pass" if met else "fail"
+
+    def m5(self):
+        for r in self.estrato("soak"):
+            if "report" not in r or not r.get("resources"):
+                continue
+            during, outside = compaction_split(r["report"], r["resources"]["samples"])
+            if min(len(during), len(outside)) < M5_SECONDS:
+                return (f"{len(during)} s with compaction and {len(outside)} s without",
+                        "not measured")
+            busy, calm = statistics.median(during), statistics.median(outside)
+            ratio = busy / max(calm, 1)
+            measured = (f"{ratio:.1f}x: {busy:,.0f} µs over {len(during):,} s, "
+                        f"{calm:,.0f} µs over {len(outside):,} s")
+            return measured, "pass" if ratio <= 3 else "fail"
+        return "no soak", "not measured"
+
+    def m6(self):
+        single = metric(self.estrato("load-1-connection"), throughput)
+        many = metric(self.estrato("load"), throughput)
+        if not (single and many):
+            return "no ingest with `fsync = always`", "not measured"
+        ratio = many[0] / single[0]
+        return f"{ratio:.1f}x", "pass" if ratio >= 5 else "fail"
+
+    def targets(self):
+        if not any(db == "estrato" for _, db in self.groups):
+            return
+        rows = [[name, needs, *check()] for name, needs, check in (
+            ("M1", "5 GB in 256 MiB for an hour, no OOM and no error", self.m1),
+            ("M2", "anon up to 230 MiB, growth up to 5% from minute 15 to 60", self.m2),
+            ("M5", "p99 with compaction up to 3x the p99 without", self.m5),
+            ("M6", "64 connections at least 5x one connection", self.m6),
+        )]
+        self.section("Targets (estrato)", ["Target", "Needs", "Measured", "Result"], rows)
+        self.lines += ["M5 compares the median of the p99 of each second of the soak, split by "
+                       "whether estrato's compaction thread worked during it.", ""]
+
+    def notes(self):
+        """What makes the databases differ besides their code."""
+        s, lines = self.settings, []
+        databases = {db for _, db in self.groups}
+        if databases & {"kvrocks", "pebble"}:
+            limit = parse_size(s["memory"])
+            metadata = table_metadata(s["keys"], s["value_size"], bloom_bits=10)
+            lines.append(
+                f"Block cache at {s['memory']}: estrato has {budget(limit)[1]} MiB and holds about "
+                f"{outside_cache(limit, metadata)} MiB of index and filter outside it. Kvrocks "
+                f"and Pebble keep those inside the cache and get "
+                f"{comparator_cache(limit, metadata)} MiB.")
+        if s["fsync"] == "interval":
+            lines.append("`interval` is not the same policy everywhere: estrato and Pebble sync "
+                         "every 100 ms, Redis every second (`everysec`), and Kvrocks never on a "
+                         "timer.")
+        return [line for text in lines for line in (text, "")]
+
     def write(self):
         s = self.settings
         cloud = " (provisional)" if s["machine"] != "local" else ""
@@ -271,6 +413,7 @@ class Report:
                   f"{s['value_size']}-byte values, {s['connections']} connections, fsync "
                   f"`{s['fsync']}`, target rate {s['rate']:,}/s, memory limit {s['memory']} "
                   f"(Redis: {s['redis_memory']}).")
+        self.targets()
         self.ingest()
         self.mixes()
         self.ladder()
@@ -281,6 +424,6 @@ class Report:
                 "Median of the valid runs, with minimum and maximum. A run with errors or "
                 "thermal throttling is left out. Versions are in `env.json`, the settings in "
                 "`settings.json` and the configuration of each server under `conf/`.", "",
-                *self.lines, *self.drawn]
+                *self.notes(), *self.lines, *self.drawn]
         (self.out / "summary.md").write_text("\n".join(text) + "\n")
         return self.out / "summary.md"

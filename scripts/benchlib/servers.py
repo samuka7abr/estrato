@@ -39,10 +39,27 @@ def ping(port):
         return False
 
 
+def thread_work(pid, name):
+    """CPU ticks and disk bytes so far of the thread of `pid` with this name, or
+    None if it has none."""
+    for task in Path(f"/proc/{pid}/task").glob("*"):
+        if read(task / "comm") != name:
+            continue
+        fields = read(task / "stat").rpartition(")")[2].split()
+        if not fields:
+            continue
+        ticks = int(fields[11]) + int(fields[12])
+        io = re.findall(r"(?m)^(?:read|write)_bytes: (\d+)", read(task / "io"))
+        return [ticks, sum(map(int, io))]
+    return None
+
+
 class Server:
     """What a measurement reads from a running server."""
 
     port = 0
+    pid = 0
+    metrics_port = 0
     data = None
     cpus = ()
 
@@ -58,7 +75,18 @@ class Server:
             time.sleep(0.05)
 
     def data_bytes(self):
-        return sum(f.stat().st_size for f in self.data.rglob("*") if f.is_file())
+        total = 0
+        for file in self.data.rglob("*"):
+            try:
+                if file.is_file():
+                    total += file.stat().st_size
+            except FileNotFoundError:
+                pass  # a compaction removed it meanwhile
+        return total
+
+    def compaction_work(self):
+        """What estrato's compaction thread did so far; None for another server."""
+        return thread_work(self.pid, "estrato-compact") if self.pid else None
 
 
 class Process(Server):
@@ -72,6 +100,8 @@ class Process(Server):
         with self.log.open("ab") as out:
             self.process = subprocess.Popen(machine.pinned(self.cpus, argv),
                                             stdout=out, stderr=out)
+        # `taskset` replaces itself with the server, which keeps the pid.
+        self.pid = self.process.pid
         self.wait_until_ready(20)
 
     def _status(self, field):
@@ -239,6 +269,8 @@ class Sampler(threading.Thread):
                 continue  # the server died and took its counters with it
             self.samples.append({
                 "second": round(time.monotonic() - start),
+                "unix": time.time(),
+                "compaction_work": self.server.compaction_work(),
                 "anon": anon,
                 "file": file,
                 "temperature_c": machine.temperature_c(),

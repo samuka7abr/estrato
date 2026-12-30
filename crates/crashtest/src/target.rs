@@ -101,6 +101,14 @@ impl Drop for Victim {
 }
 
 impl Target {
+    /// Where the store keeps its files.
+    pub fn data_dir(&self, setup: &Setup) -> PathBuf {
+        match self {
+            Target::Engine => setup.dir.clone(),
+            Target::Server(_) => setup.dir.join("data"),
+        }
+    }
+
     /// Starts the writers of `cycle`.
     pub fn start(&self, setup: &Setup, cycle: u32) -> anyhow::Result<Victim> {
         let (journal, acks) = channel();
@@ -235,7 +243,7 @@ fn start_server(binary: &Path, setup: &Setup) -> anyhow::Result<(Child, SocketAd
     let (listen, metrics) = (free_port()?, free_port()?);
     let mut config = format!(
         "listen = \"{listen}\"\nmetrics_listen = \"{metrics}\"\ndata_dir = {:?}\nmemtable_mb = {}\n",
-        setup.dir.join("data"),
+        Target::Server(binary.to_owned()).data_dir(setup),
         (setup.memtable_kb >> 10).max(1),
     );
     if let Some(ms) = setup.fsync_interval_ms {

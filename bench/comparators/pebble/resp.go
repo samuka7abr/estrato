@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -52,8 +53,9 @@ func (s *store) handle(conn net.Conn) error {
 	in := bufio.NewReaderSize(conn, 64<<10)
 	c := &session{store: s, batch: s.db.NewBatch(), pending: map[string]struct{}{}}
 	defer func() { _ = c.batch.Close() }()
+	var commands reader
 	for {
-		args, err := readCommand(in)
+		args, err := commands.read(in)
 		if err != nil {
 			return err
 		}
@@ -93,12 +95,19 @@ func (c *session) commit() error {
 }
 
 func (c *session) execute(args [][]byte) error {
-	switch name := strings.ToUpper(string(args[0])); {
-	case name == "PING" && len(args) == 1:
+	// Upper case in place: the name is not read again, and nothing is allocated.
+	name := args[0]
+	for i, b := range name {
+		if 'a' <= b && b <= 'z' {
+			name[i] = b - 'a' + 'A'
+		}
+	}
+	switch {
+	case string(name) == "PING" && len(args) == 1:
 		c.out = append(c.out, "+PONG\r\n"...)
-	case name == "PING" && len(args) == 2:
+	case string(name) == "PING" && len(args) == 2:
 		c.bulk(args[1])
-	case name == "GET" && len(args) == 2 && len(args[1]) <= maxKey:
+	case string(name) == "GET" && len(args) == 2 && len(args[1]) <= maxKey:
 		if _, ok := c.pending[string(args[1])]; ok {
 			if err := c.commit(); err != nil {
 				return err
@@ -114,13 +123,13 @@ func (c *session) execute(args [][]byte) error {
 		}
 		c.bulk(value)
 		return closer.Close()
-	case name == "SET" && len(args) == 3 && len(args[1]) <= maxKey:
+	case string(name) == "SET" && len(args) == 3 && len(args[1]) <= maxKey:
 		if err := c.batch.Set(args[1], args[2], nil); err != nil {
 			return err
 		}
 		c.pending[string(args[1])] = struct{}{}
 		c.out = append(c.out, "+OK\r\n"...)
-	case name == "DEL" && len(args) >= 2:
+	case string(name) == "DEL" && len(args) >= 2:
 		return c.del(args[1:])
 	default:
 		c.out = append(c.out, "-ERR unknown command or wrong arguments\r\n"...)
@@ -168,8 +177,18 @@ func (c *session) bulk(value []byte) {
 	c.out = append(c.out, "\r\n"...)
 }
 
-// readCommand reads one array of bulk strings, or an inline command.
-func readCommand(in *bufio.Reader) ([][]byte, error) {
+// A buffer grown by a large command is dropped after it.
+const keptData = 64 << 10
+
+// reader reads the commands of one connection into buffers that it reuses: what
+// read returns is only valid until the next call. A batch copies what it takes.
+type reader struct {
+	args [][]byte
+	data []byte
+}
+
+// read returns one array of bulk strings, or an inline command.
+func (r *reader) read(in *bufio.Reader) ([][]byte, error) {
 	line, err := readLine(in)
 	if err != nil {
 		return nil, err
@@ -177,12 +196,15 @@ func readCommand(in *bufio.Reader) ([][]byte, error) {
 	if len(line) == 0 || line[0] != '*' {
 		return fields(line), nil
 	}
-	count, err := strconv.Atoi(string(line[1:]))
-	if err != nil || count < 0 || count > maxArgs {
+	count, ok := number(line[1:], maxArgs)
+	if !ok {
 		return nil, errProtocol
 	}
-	args := make([][]byte, count)
-	for i := range args {
+	if cap(r.data) > keptData {
+		r.data = nil
+	}
+	r.args, r.data = r.args[:0], r.data[:0]
+	for range count {
 		header, err := readLine(in)
 		if err != nil {
 			return nil, err
@@ -190,20 +212,39 @@ func readCommand(in *bufio.Reader) ([][]byte, error) {
 		if len(header) == 0 || header[0] != '$' {
 			return nil, errProtocol
 		}
-		length, err := strconv.Atoi(string(header[1:]))
-		if err != nil || length < 0 || length > maxBulk {
+		length, ok := number(header[1:], maxBulk)
+		if !ok {
 			return nil, errProtocol
 		}
-		data := make([]byte, length+2)
+		start := len(r.data)
+		// An argument read before keeps pointing at the old array if this
+		// grows: its bytes stay as they were.
+		r.data = slices.Grow(r.data, length+2)[:start+length+2]
+		data := r.data[start:]
 		if _, err := io.ReadFull(in, data); err != nil {
 			return nil, err
 		}
 		if data[length] != '\r' || data[length+1] != '\n' {
 			return nil, errProtocol
 		}
-		args[i] = data[:length]
+		r.args = append(r.args, data[:length:length])
 	}
-	return args, nil
+	return r.args, nil
+}
+
+// number parses a decimal count of up to limit, without allocating.
+func number(digits []byte, limit int) (int, bool) {
+	value := 0
+	for _, b := range digits {
+		if b < '0' || b > '9' {
+			return 0, false
+		}
+		value = value*10 + int(b-'0')
+		if value > limit {
+			return 0, false
+		}
+	}
+	return value, len(digits) > 0
 }
 
 // readLine returns the next line without its ending. It is only valid until the

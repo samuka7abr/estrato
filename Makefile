@@ -19,10 +19,16 @@ lint: ## Check format and run clippy
 .PHONY: test
 test: ## Run all tests
 	cargo test --locked
+	python3 -m unittest discover -s scripts/tests
 
 .PHONY: test-comparators
 test-comparators: ## Test the Pebble server of the comparison (needs Go)
 	cd bench/comparators/pebble && go vet ./... && go test ./...
+
+.PHONY: crash
+crash: build ## 500 cycles of kill -9, on the engine and on the server
+	./target/release/crashtest --expect-compaction
+	./target/release/crashtest --target server --expect-compaction
 
 .PHONY: run
 run: ## Run the server with CONFIG
@@ -36,7 +42,10 @@ bench: build ## Compare with Redis, Kvrocks and Pebble, draw charts (QUICK=1: sh
 charts: ## Redraw summary and charts of a run (DIR=bench/results/raw/...)
 	./scripts/bench.py report $(DIR)
 
-# BASE is the server binary to compare against, built from the base commit.
+# BASE is the server binary to compare against, built from the base commit, and
+# BASE_CONFIG the estrato.toml of that commit.
+BASE_CONFIG ?= estrato.toml
 .PHONY: perf-gate
 perf-gate: build ## Fail if CPU per operation grew more than 20% over BASE
-	./scripts/bench.py gate --base $(BASE) --head target/release/estrato-server
+	./scripts/bench.py gate --base $(BASE) --base-config $(BASE_CONFIG) \
+		--head target/release/estrato-server

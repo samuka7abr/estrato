@@ -155,7 +155,7 @@ loadgen run  --scenario a|b|c|absent [--distribution zipfian|uniform --duration 
 - `--rate 0` (default) is closed loop, for maximum throughput. With a rate, latency counts from when each request was due, and requests do not wait for earlier replies.
 - Key `i` is `key:<i, 11 digits>0`; absent keys end in `1` (16 bytes). Values are pseudo-random from the seed.
 - A few threads (`--threads`, one per core by default) poll non-blocking sockets and keep their cores busy, so the generator needs cores of its own.
-- The report is the JSON of [`report.rs`](../crates/loadgen/src/report.rs), schema version 1.
+- The report is the JSON of [`report.rs`](../crates/loadgen/src/report.rs), schema version 2. It carries the generator's own health: how late requests left (`send_delay_us`, not counting a full socket) and how busy its busiest thread was (`generator_busy`). `summary.md` flags a run that was late by more than 1 ms at p99 or busier than 90%.
 
 ## Results
 
@@ -174,11 +174,13 @@ bench/results/
 
 `<scenario>` is `load`, `load-1-connection` (for M6), `<a|b|c>-<distribution>`, `absent-uniform`, `absent-nobloom` (dataset written with the filter off), each also with `-max` for closed loop, `ladder-<limit>`, `ramp`, `soak` or `memtier`.
 
-`make bench` ([`scripts/bench.py`](../scripts/bench.py)) runs estrato, Redis with AOF, Kvrocks and a [RESP server over Pebble](../bench/comparators/pebble) one after another, each in a Docker container on the host network with the same CPUs, the same memory limit, no swap and the same `fsync` policy; the generator is pinned to other cores. The data directory is flushed and dropped from the page cache before every start. Redis keeps the dataset in RAM, so it has a limit of its own and no memory ladder. A server that dies is recorded as a result and the run goes on. The configuration of each server is in [`databases.py`](../scripts/benchlib/databases.py): memtable and block cache follow the proportions of estrato's defaults at each limit, and no database compresses.
+`make bench` ([`scripts/bench.py`](../scripts/bench.py)) runs estrato, Redis with AOF, Kvrocks and a [RESP server over Pebble](../bench/comparators/pebble) one after another, each in a Docker container on the host network with the same CPUs, the same memory limit, no swap and the same `fsync` policy; the generator is pinned to other cores. The data directory is flushed and dropped from the page cache before every start. Redis keeps the dataset in RAM, so it has a limit of its own and no memory ladder. A server that dies is recorded as a result and the run goes on. The configuration of each server is in [`databases.py`](../scripts/benchlib/databases.py): memtables follow the proportions of estrato's defaults at each limit, and no database compresses. estrato's `table_memory_mb` follows the same proportion as its block cache. Kvrocks and Pebble keep index and filter blocks inside their block cache and estrato holds up to `table_memory_mb` of them outside its own, so they get estrato's cache plus that much, as far as two memtables and 30 MiB of the limit leave room.
+
+Ramp, soak and memtier each start on a restarted server after their own warm-up. `summary.md` opens with a pass or fail line for M1, M2, M5 and M6. M1 and M2 need the soak to last an hour or more (`SCENARIOS=load,soak SOAK_DURATION=3600 DBS=estrato` is enough). M5 compares the median of the per-second p99 of the soak, split by whether estrato's compaction thread used CPU or disk in that second. memtier reads keys that start with `key:00000000:`, which never exist and fall between keys that do.
 
 On the local machine it refuses to run without cgroup v2 or the `performance` governor, or with the data in RAM. Settings are variables: `DBS`, `SCENARIOS`, `KEYS`, `RATE`, `RUNS`, `DURATION`, `WARMUP`, `MEMORY`, `REDIS_MEMORY`, `LADDER`, `SOAK_DURATION`, `FSYNC`, `SERVER_CPUS`, `LOAD_CPUS`, `BENCH_DATA`, `QUICK=1`. The full run takes more than a day, most of it in the four soaks; `make charts DIR=<run>` redraws a partial one.
 
-On pull requests CI builds the base and the head, runs both as plain processes on the same runner (`make perf-gate`) and fails when the median CPU per operation grows more than 20%. A short `make bench` also runs when the suite changes.
+On pull requests CI builds the base and the head, runs both as plain processes on the same runner (`make perf-gate`), each with its own `estrato.toml`, and fails when the median CPU per operation grows more than 20% in scenario A, C or absent. The gate uses 2 MiB memtables and fails if its load never compacted or used a filter. CI also runs 500 `kill -9` cycles on the engine and on the server (`make crash`), each of which must reach compaction. A short `make bench` also runs when the suite changes.
 
 Cloud numbers are provisional and never share a graph with local ones. `make bench` records the machine, disk model included, with every run.
 

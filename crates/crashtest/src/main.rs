@@ -7,6 +7,7 @@
 
 mod check;
 mod resp;
+mod tables;
 mod target;
 mod workload;
 mod writer;
@@ -20,6 +21,7 @@ use clap::{Parser, ValueEnum};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::check::Model;
+use crate::tables::Tables;
 use crate::target::{Setup, Target, Victim};
 use crate::workload::Workload;
 
@@ -40,17 +42,23 @@ struct Args {
     /// Threads (or connections) writing at the same time.
     #[arg(long, default_value_t = 4)]
     writers: u32,
-    /// Keys of each writer.
-    #[arg(long, default_value_t = 200)]
-    keys: u32,
+    /// Keys of each writer. Without it, 200 for the engine and 1000 for the
+    /// server, whose memtable cannot go below 1 MiB.
+    #[arg(long)]
+    keys: Option<u32>,
     /// Operations per batch, engine target only.
     #[arg(long, default_value_t = 8)]
     max_ops: u32,
     /// A kill comes after a random number of acknowledgements up to this.
     #[arg(long, default_value_t = 200)]
     max_acks: u32,
-    #[arg(long, default_value_t = 32 << 10)]
+    /// Small, so that the writes of a run go through flush and compaction. The
+    /// server takes whole MiB: less than 1 MiB means 1 MiB.
+    #[arg(long, default_value_t = 64)]
     memtable_kb: usize,
+    /// Fails a run in which no table was written and later replaced.
+    #[arg(long)]
+    expect_compaction: bool,
     /// Uses `fsync = "interval"` instead of `"always"`.
     #[arg(long)]
     fsync_interval_ms: Option<u64>,
@@ -84,7 +92,10 @@ fn main() -> anyhow::Result<()> {
         dir,
         workload: Workload {
             seed: args.seed,
-            keys: args.keys,
+            keys: args.keys.unwrap_or(match args.target {
+                TargetKind::Engine => 200,
+                TargetKind::Server => 1000,
+            }),
             max_ops: match args.target {
                 TargetKind::Engine => args.max_ops,
                 TargetKind::Server => 1,
@@ -111,6 +122,14 @@ fn main() -> anyhow::Result<()> {
         }),
     };
     run(&target, &setup, args.cycles, args.max_acks)
+        .and_then(|tables| {
+            let reached = tables.written > 0 && tables.replaced > 0;
+            anyhow::ensure!(
+                reached || !args.expect_compaction,
+                "no table was written and later replaced: flush or compaction was not tried"
+            );
+            Ok(())
+        })
         .with_context(|| format!("data left in {}", setup.dir.display()))?;
     if temporary {
         std::fs::remove_dir_all(&setup.dir)?;
@@ -118,10 +137,11 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Result<()> {
+fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Result<Tables> {
     let started = Instant::now();
     let mut rng = StdRng::seed_from_u64(setup.workload.seed);
     let mut model = Model::default();
+    let mut tables = Tables::default();
     let (mut acked, mut applied_in_flight, mut cut_logs) = (0_u64, 0_u64, 0_u64);
     for cycle in 0..cycles {
         let victim = target.start(setup, cycle)?;
@@ -151,6 +171,7 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
                 )
             })?;
         cut_logs += u64::from(cut);
+        tables.observe(&target.data_dir(setup))?;
         if (cycle + 1) % 50 == 0 {
             println!("{}/{cycles} cycles", cycle + 1);
         }
@@ -158,10 +179,13 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
     println!(
         "ok: {cycles} kills, {acked} acknowledged batches all present, \
          {applied_in_flight} batches in flight at a kill found applied, \
-         {cut_logs} records cut in half discarded by recovery, {:.1?}",
+         {cut_logs} records cut in half discarded by recovery, \
+         {} tables written and {} replaced by compaction, {:.1?}",
+        tables.written,
+        tables.replaced,
         started.elapsed()
     );
-    Ok(())
+    Ok(tables)
 }
 
 /// Lets the victim run for a random number of writes, or kills it while it is

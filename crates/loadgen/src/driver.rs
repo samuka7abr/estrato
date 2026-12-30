@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context;
 
@@ -74,6 +74,9 @@ struct Connection {
     written: usize,
     input: Vec<u8>,
     last_progress: Instant,
+    /// The socket filled up and the requests that waited for it have not all
+    /// left yet: their delay is the server's doing.
+    blocked: bool,
     /// Nothing more to send.
     finished: bool,
     broken: bool,
@@ -105,6 +108,7 @@ impl Connection {
             written: 0,
             input: Vec::new(),
             last_progress: Instant::now(),
+            blocked: false,
             finished: false,
             broken: false,
         })
@@ -121,7 +125,7 @@ impl Connection {
         chunk: &mut [u8],
         recorder: &mut Recorder,
     ) -> io::Result<bool> {
-        let queued = self.queue(clock)?;
+        let queued = self.queue(clock, recorder)?;
         let written = self.flush()?;
         let read = self.receive(chunk, recorder)?;
         let moved = queued || written || read;
@@ -134,7 +138,7 @@ impl Connection {
     }
 
     /// Encodes the requests that are due.
-    fn queue(&mut self, clock: Clock) -> io::Result<bool> {
+    fn queue(&mut self, clock: Clock, recorder: &mut Recorder) -> io::Result<bool> {
         if self.finished {
             return Ok(false);
         }
@@ -144,6 +148,9 @@ impl Connection {
         if clock.end.is_some_and(|end| elapsed > end + TIMEOUT) {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        // Bytes still unsent from before mean the socket is full.
+        self.blocked |= self.written < self.output.len();
+        let drained = !self.blocked;
         while self.output.len() - self.written < MAX_UNSENT {
             let due = match &self.departures {
                 Some(departures) => {
@@ -152,6 +159,8 @@ impl Connection {
                         break;
                     }
                     if departures.next > elapsed {
+                        // Caught up with the schedule.
+                        self.blocked &= self.written < self.output.len();
                         break;
                     }
                     clock.start + departures.next
@@ -174,6 +183,9 @@ impl Connection {
             self.in_flight.push_back(due);
             if let Some(departures) = &mut self.departures {
                 departures.advance();
+                if drained {
+                    recorder.sent(due, now.saturating_duration_since(due));
+                }
             }
             queued = true;
         }
@@ -261,7 +273,9 @@ pub fn run(plan: Plan, sources: Vec<Source>, timeline: &Timeline) -> anyhow::Res
     }
 
     // Slightly ahead, so that every thread is waiting when the clock starts.
-    let start = Instant::now() + Duration::from_millis(100);
+    let lead = Duration::from_millis(100);
+    let start = Instant::now() + lead;
+    let window_start = SystemTime::now() + lead + plan.warmup;
     let clock = Clock {
         start,
         end: plan.duration.map(|d| plan.warmup + d),
@@ -273,6 +287,7 @@ pub fn run(plan: Plan, sources: Vec<Source>, timeline: &Timeline) -> anyhow::Res
     };
 
     let mut totals = Totals::new();
+    totals.window_start = window_start;
     thread::scope(|scope| {
         let workers: Vec<_> = groups
             .into_iter()
@@ -300,8 +315,14 @@ fn drive(clock: Clock, mut connections: Vec<Connection>, mut recorder: Recorder)
             if connection.done() {
                 continue;
             }
+            let before = Instant::now();
             match connection.poll(clock, &mut chunk, &mut recorder) {
-                Ok(progress) => moved |= progress,
+                Ok(progress) => {
+                    moved |= progress;
+                    if progress {
+                        recorder.busy += before.elapsed();
+                    }
+                }
                 Err(error) => {
                     eprintln!("loadgen: connection lost: {error}");
                     connection.abandon(clock, &mut recorder);
@@ -309,6 +330,7 @@ fn drive(clock: Clock, mut connections: Vec<Connection>, mut recorder: Recorder)
             }
         }
         if connections.iter().all(Connection::done) {
+            recorder.active = clock.start.elapsed();
             return recorder;
         }
         if !moved {
