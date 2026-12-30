@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Instant;
@@ -41,6 +41,7 @@ pub(crate) struct LiveTable {
 #[derive(Debug, Default)]
 struct Flushing {
     busy: bool,
+    /// Why writes stopped, until a caller has been told.
     failure: Option<Error>,
 }
 
@@ -58,6 +59,9 @@ pub(crate) struct Tree {
     pub(crate) log: Arc<LogSync>,
     pub(crate) schedule: Schedule,
     flushing: Mutex<Flushing>,
+    /// A flush, a compaction or the manifest failed. No more writes, but the
+    /// log is sound and can still be synced.
+    stopped: AtomicBool,
     flushed: Condvar,
     pub(crate) flushes: AtomicU64,
     pub(crate) flush_bytes: AtomicU64,
@@ -90,6 +94,7 @@ impl Tree {
             log,
             schedule: Schedule::default(),
             flushing: Mutex::default(),
+            stopped: AtomicBool::new(false),
             flushed: Condvar::new(),
             flushes: AtomicU64::new(0),
             flush_bytes: AtomicU64::new(0),
@@ -182,16 +187,24 @@ impl Tree {
             .oldest_wal
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(number) = flushed {
-            *oldest_wal = number;
-        }
+        // After a failure nothing may rewrite the manifest: a compaction that
+        // was already running would otherwise publish over the flush that did
+        // not make it.
+        self.check()?;
+        let covered = flushed.unwrap_or(*oldest_wal);
         let tables = change(&self.state().tables);
-        Manifest {
+        let manifest = Manifest {
             next_file: self.next_file.load(Ordering::Relaxed),
-            oldest_wal: *oldest_wal,
+            oldest_wal: covered,
             tables: tables.iter().map(|live| live.meta.clone()).collect(),
-        }
-        .store(&self.dir)?;
+        };
+        // Stopped under the lock, before anyone else can get here. Which of the
+        // two manifests is on disk is unknown, and both recover: no file of
+        // either is deleted.
+        manifest
+            .store(&self.dir)
+            .inspect_err(|_| self.stopped.store(true, Ordering::Release))?;
+        *oldest_wal = covered;
         self.update(|state| {
             state.tables = Arc::new(tables);
             if flushed.is_some() {
@@ -225,10 +238,18 @@ impl Tree {
     }
 
     /// Fails once anything has failed to reach the disk. The first caller
-    /// after a failed flush gets its cause.
+    /// after a failure in the background gets its cause.
     pub(crate) fn healthy(&self) -> Result<()> {
         if let Some(failure) = self.flushing().failure.take() {
             return Err(failure);
+        }
+        self.check()
+    }
+
+    /// [`Tree::healthy`] without taking the cause, for the background threads.
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(Error::Poisoned);
         }
         self.log.check()
     }
@@ -236,8 +257,11 @@ impl Tree {
     /// Stops all writes because of what a background thread could not do. The
     /// next write gets the cause.
     pub(crate) fn fail(&self, error: Error) {
-        self.log.poison();
-        self.flushing().failure = Some(error);
+        self.stopped.store(true, Ordering::Release);
+        // `Poisoned` only says that something else failed first.
+        if !matches!(error, Error::Poisoned) {
+            self.flushing().failure.get_or_insert(error);
+        }
         self.schedule.failed();
     }
 

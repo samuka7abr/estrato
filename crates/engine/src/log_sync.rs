@@ -21,7 +21,7 @@ pub(crate) struct LogSync {
     pub(crate) written: AtomicU64,
     pub(crate) fsyncs: AtomicU64,
     pub(crate) fsync_nanos: AtomicU64,
-    /// A write or `fsync` failed, of the log or of a table.
+    /// A write or `fsync` of the log failed: what is on disk is unknown.
     pub(crate) poisoned: AtomicBool,
 }
 
@@ -102,14 +102,20 @@ pub(crate) struct Syncer {
 }
 
 impl Syncer {
-    pub(crate) fn start(log: Arc<LogSync>, every: Duration) -> io::Result<Self> {
+    /// `failed` gets the error that ends the thread.
+    pub(crate) fn start(
+        log: Arc<LogSync>,
+        every: Duration,
+        failed: impl FnOnce(Error) + Send + 'static,
+    ) -> io::Result<Self> {
         let (stop, stopped) = mpsc::channel::<()>();
         let thread = thread::Builder::new()
             .name("estrato-fsync".into())
             .spawn(move || {
                 while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
-                    // A failure poisons the engine, and the next write says so.
-                    if log.sync().is_err() {
+                    // A failure poisons the engine, and the next write says why.
+                    if let Err(error) = log.sync() {
+                        failed(error);
                         break;
                     }
                 }

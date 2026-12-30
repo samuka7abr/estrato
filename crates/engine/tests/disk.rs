@@ -234,6 +234,16 @@ fn damage(path: &Path, at: i64) {
 }
 
 #[test]
+fn a_store_is_created_under_directories_that_do_not_exist_yet() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("a/b/c");
+    let engine = open(&dir);
+    engine.put("k", "v").unwrap();
+    drop(engine);
+    assert_eq!(open(&dir).get(b"k").unwrap(), Some("v".into()));
+}
+
+#[test]
 fn a_damaged_block_is_an_error_and_not_an_answer() {
     let dir = tempfile::tempdir().unwrap();
     let engine = open(dir.path());

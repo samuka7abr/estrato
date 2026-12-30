@@ -166,7 +166,7 @@ impl Tree {
     /// something to merge.
     pub(crate) fn run_compactions(&self, trigger: usize, stall: usize) {
         while self.schedule.next() {
-            while !self.schedule.stopping() && self.log.check().is_ok() {
+            while !self.schedule.stopping() && self.check().is_ok() {
                 let tables = Arc::clone(&self.state().tables);
                 let sizes: Vec<u64> = tables.iter().map(|live| live.meta.bytes).collect();
                 let Some(range) = pick(&sizes, trigger, stall) else {
