@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 
-/// Bytes charged per entry on top of key and value, for the map node and the
-/// two `Bytes` handles, so that the configured cap is close to real memory.
-const ENTRY_OVERHEAD: usize = 96;
+/// Bytes charged per entry on top of key and value, for the map node, the two
+/// `Bytes` handles and the two heap blocks, so that the configured cap is close
+/// to real memory. Measured with glibc malloc at 160 to 170.
+const ENTRY_OVERHEAD: usize = 160;
 
 /// Newest state of a key at one level of the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]

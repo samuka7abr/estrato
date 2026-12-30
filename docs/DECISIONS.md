@@ -20,3 +20,5 @@ Short record of what was decided and is not in the requirements. Architecture de
 | 2026-12-30 | `bytes::Bytes` in the engine API | `Vec<u8>` | Values go from memtable or cache to the socket without a copy |
 | 2026-12-30 | Merge with green CI | Waiting for review | The author audits afterwards |
 | 2026-12-30 | `make bench` records the machine as `cloud` inside a virtual machine and `local` otherwise | A flag to remember | Cloud numbers cannot pass as official ones by accident |
+| 2026-12-30 | The engine copies the keys and values that enter the memtable | Keeping the caller's `Bytes` | A small slice keeps its whole buffer alive, outside the memory budget. Costs one copy per write |
+| 2026-12-30 | The log is not preallocated | Writing into a zeroed file, so that `fdatasync` has no length to flush | About 30% faster `fsync` on the cloud disk, but sealed logs would need trimming. Measure on the local machine |
