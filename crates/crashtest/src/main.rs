@@ -122,7 +122,7 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
     let started = Instant::now();
     let mut rng = StdRng::seed_from_u64(setup.workload.seed);
     let mut model = Model::default();
-    let (mut acked, mut applied_in_flight) = (0_u64, 0_u64);
+    let (mut acked, mut applied_in_flight, mut cut_logs) = (0_u64, 0_u64, 0_u64);
     for cycle in 0..cycles {
         let victim = target.start(setup, cycle)?;
         let counts = kill_at_random(victim, &mut rng, setup.writers, max_acks)
@@ -134,7 +134,7 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
             }
             acked += u64::from(count);
         }
-        target
+        let cut = target
             .read_back(setup, |get| {
                 for (writer, &count) in (0..).zip(&counts) {
                     let in_flight = setup.workload.batch(cycle, writer, count);
@@ -150,13 +150,15 @@ fn run(target: &Target, setup: &Setup, cycles: u32, max_acks: u32) -> anyhow::Re
                     setup.workload.seed
                 )
             })?;
+        cut_logs += u64::from(cut);
         if (cycle + 1) % 50 == 0 {
             println!("{}/{cycles} cycles", cycle + 1);
         }
     }
     println!(
         "ok: {cycles} kills, {acked} acknowledged batches all present, \
-         {applied_in_flight} batches in flight at a kill found applied, {:.1?}",
+         {applied_in_flight} batches in flight at a kill found applied, \
+         {cut_logs} records cut in half discarded by recovery, {:.1?}",
         started.elapsed()
     );
     Ok(())
