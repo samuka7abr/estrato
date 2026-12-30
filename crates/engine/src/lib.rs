@@ -12,18 +12,24 @@
 //! ```
 //!
 //! Every write is in the write-ahead log before it is acknowledged, and opening
-//! the store replays it. Until stage 3 writes SSTables, all the data also has to
-//! fit in memory.
+//! the store replays it. Full memtables are written to sorted tables on disk, of
+//! which only a sparse index stays in memory.
 
 mod batch;
+mod cache;
 mod db;
 mod error;
+mod log_sync;
+mod manifest;
 mod memtable;
 mod options;
+pub mod sstable;
 mod stats;
+mod tree;
 pub mod wal;
 
 pub use batch::{Op, WriteBatch};
+pub use cache::BlockCache;
 pub use db::Engine;
 pub use error::{Error, Result};
 pub use memtable::{Entry, Memtable};

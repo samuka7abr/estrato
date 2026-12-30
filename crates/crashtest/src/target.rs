@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -117,16 +118,21 @@ impl Target {
         Ok(Victim { child, acks })
     }
 
-    /// Opens the store as it was left and hands out a reader.
+    /// Opens the store as it was left and hands out a reader. Returns whether
+    /// recovery shortened a log, which means the kill cut a record in half;
+    /// only seen with the engine target.
     pub fn read_back(
         &self,
         setup: &Setup,
         check: impl FnOnce(&mut dyn FnMut(&[u8]) -> anyhow::Result<Option<Bytes>>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         match self {
             Target::Engine => {
+                let left = log_bytes(&setup.dir)?;
                 let engine = Engine::open(&setup.dir, setup.options()).context("recovery")?;
-                check(&mut |key| Ok(engine.get(key)?))
+                let cut = log_bytes(&setup.dir)? < left;
+                check(&mut |key| Ok(engine.get(key)?))?;
+                Ok(cut)
             }
             Target::Server(binary) => {
                 let (child, addr) = start_server(binary, setup)?;
@@ -136,10 +142,26 @@ impl Target {
                     acks: channel().1,
                 };
                 let mut client = Client::connect(addr)?;
-                check(&mut |key| client.get(key))
+                check(&mut |key| client.get(key))?;
+                Ok(false)
             }
         }
     }
+}
+
+/// Total size of the write-ahead logs in `dir`.
+fn log_bytes(dir: &Path) -> std::io::Result<u64> {
+    if !dir.try_exists()? {
+        return Ok(0);
+    }
+    let mut bytes = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|name| name == "wal") {
+            bytes += entry.metadata()?.len();
+        }
+    }
+    Ok(bytes)
 }
 
 fn start_writer(setup: &Setup, cycle: u32, journal: Sender<Ack>) -> anyhow::Result<Child> {
@@ -240,6 +262,34 @@ fn start_server(binary: &Path, setup: &Setup) -> anyhow::Result<(Child, SocketAd
     Ok((child, listen))
 }
 
+/// A port below the range the kernel hands to outgoing connections (32768 up on
+/// Linux). A port picked in that range can be taken again before the server
+/// binds it, even by the connection attempts that wait for the server, which can
+/// connect to themselves.
 fn free_port() -> anyhow::Result<SocketAddr> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?)
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const FIRST: u32 = 10_000;
+    const COUNT: u32 = 20_000;
+    // Runs at the same time start far apart.
+    let start = std::process::id().wrapping_mul(131);
+    for _ in 0..COUNT {
+        let offset = start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % COUNT;
+        let port = u16::try_from(FIRST + offset)?;
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return Ok(listener.local_addr()?);
+        }
+    }
+    bail!("no free port between {FIRST} and {}", FIRST + COUNT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_for_the_server_is_never_an_ephemeral_one() {
+        let (first, second) = (free_port().unwrap(), free_port().unwrap());
+        assert!(first.port() < 32_768 && second.port() < 32_768);
+        assert_ne!(first, second);
+    }
 }

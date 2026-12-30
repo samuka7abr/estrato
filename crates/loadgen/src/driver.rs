@@ -37,6 +37,8 @@ pub struct Plan {
     pub warmup: Duration,
     /// `None` runs until the sources end.
     pub duration: Option<Duration>,
+    /// Width of each sample of the timeline.
+    pub sample_secs: u64,
 }
 
 /// Departures of one open-loop connection, as offsets from the start.
@@ -267,6 +269,7 @@ pub fn run(plan: Plan, sources: Vec<Source>, timeline: &Timeline) -> anyhow::Res
     let window = Window {
         start: start + plan.warmup,
         end: clock.end.map(|end| start + end),
+        sample_secs: plan.sample_secs.max(1),
     };
 
     let mut totals = Totals::new();

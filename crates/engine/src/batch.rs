@@ -65,6 +65,11 @@ impl WriteBatch {
         self.ops.append(&mut other.ops);
     }
 
+    /// Takes the operations out, in order, and keeps the allocation.
+    pub(crate) fn drain(&mut self) -> std::vec::Drain<'_, Op> {
+        self.ops.drain(..)
+    }
+
     /// Empties the batch and keeps its allocation, for the next group.
     pub fn clear(&mut self) {
         self.ops.clear();

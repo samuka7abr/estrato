@@ -13,11 +13,11 @@ The contracts shared by all modules. Change one here in the same pull request th
 
 ## Engine API
 
-`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `put`, `delete`, `sync`, `stats`. All calls block and `Engine` is `Send + Sync`.
+`Engine::open(dir, Options)`, `get`, `write(&WriteBatch)`, `write_owned(&mut WriteBatch)`, `put`, `delete`, `sync`, `flush`, `stats`. All calls block and `Engine` is `Send + Sync`.
 
 - A batch is atomic: one WAL record, applied entirely or not at all.
 - `write` returns after the batch is durable (per `fsync` policy) and visible.
-- The memtable keeps copies of keys and values, so a caller may pass slices of a network buffer without copying them first.
+- `write` keeps copies of keys and values, so a caller may pass slices of a network buffer. `write_owned` takes them as they are: the server copies once, in the connection tasks, and not again in the commit thread.
 - A directory has one engine at a time: `open` locks the directory itself (`flock`).
 - `write` returns, for each delete, whether the key existed, so `DEL` needs no separate read.
 - After a failed write or `fsync` the engine answers `Error::Poisoned` to every write. Retrying an `fsync` is not safe.
@@ -30,11 +30,11 @@ The contracts shared by all modules. Change one here in the same pull request th
 - **Commit thread** (server): the only caller of `write`. Group commit is its queue ([ADR 0002](adr/0002-group-commit.md)).
 - **Engine background threads:** interval `fsync`, flush, compaction.
 
-A reader never waits for an `fsync`: the memtable lock is held only to insert.
+A reader never waits for an `fsync`, and never holds a lock while it reads the disk: it takes the frozen memtable and the list of tables and lets go.
 
 ## Files
 
-One directory, one counter for file numbers, names of six digits or more: `000001.wal`, `000002.sst`, `MANIFEST`. Integers are little-endian. Checksums are CRC-32C. Creating, renaming or deleting a file is followed by an `fsync` of the directory.
+One directory, one counter for file numbers, names of six digits or more: `000001.wal`, `000002.sst`, `MANIFEST`. Integers are little-endian. Checksums are CRC-32C. Creating or renaming a file is followed by an `fsync` of the directory. Deleting an obsolete one is not: if it comes back after a power failure, the manifest does not count it and `open` deletes it. A log or table that is deleted while the engine runs is first truncated a few MiB at a time, because freeing a large file in one step stalls every `fsync` on the filesystem.
 
 ### WAL
 
@@ -48,11 +48,12 @@ op      = 1  key_len:u16  key  value_len:u32  value      put
 
 - One record per `write` call. `len` is at most 64 MiB; a writer splits a larger group into several records, which gives up atomicity only above that size.
 - There is one WAL per memtable. It is deleted after the flush of that memtable is in the manifest.
+- A memtable is frozen when a write finds it at `memtable_mb`, or its log at four times that, which only happens when the same keys are written again and again. Only one frozen memtable waits: the next one waits for its flush (`write_stall`).
 - **Rotation** syncs the old log before anything is written to the new one, so only the newest log can end torn.
-- **Recovery** replays the logs in number order. In the newest, the first record that is short or fails its checksum ends the log: the file is truncated there and synced before anything is appended. The same damage in an older log is `Error::Corrupted`. A newest file shorter than the header is empty.
+- **Recovery** replays the logs that the manifest does not cover, in number order. Every one but the newest was a frozen memtable: it is written to a table during `open`, one at a time. In the newest, the first record that is short or fails its checksum ends the log: the file is truncated there and synced before anything is appended. The same damage in an older log is `Error::Corrupted`. A newest file shorter than the header is empty.
 - `open` syncs the newest log and the directory after the replay: what was recovered may still be only in the page cache.
 
-### SSTable (sketch, stage 3)
+### SSTable
 
 Immutable, sorted by key, one entry per key.
 
@@ -65,9 +66,11 @@ filter_block= bits  k:u8  crc:u32                                 stage 4
 footer      = index_off:u64 index_len:u32 filter_off:u64 filter_len:u32 entries:u64 version:u32 crc:u32 "ESTRSST1"
 ```
 
-A block closes when it passes `block_bytes`, so a large value makes a large block. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
+Every table of an engine is written and opened with the same `TableOptions` (block size, filter bits, block cache), so flush, recovery and compaction build identical ones. `Table::iter` walks a table in key order straight from the file, for compaction.
 
-### Manifest (sketch, stage 3)
+A block closes when it passes `block_bytes`, so a large value makes a large block. The `len` of the index counts the block's checksum, `version` is 1 and `filter_len` is 0 until stage 4. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
+
+### Manifest
 
 The whole list of live tables, rewritten on each change as `MANIFEST.tmp`, synced and renamed over `MANIFEST`.
 
@@ -76,7 +79,7 @@ The whole list of live tables, rewritten on each change as `MANIFEST.tmp`, synce
 table = number:u64 bytes:u64 entries:u64 smallest_len:u16 smallest largest_len:u16 largest
 ```
 
-Tables are listed **newest first**, and reads search them in that order. Entries carry no sequence number, so a compaction may only merge tables that are neighbours in this list, its output takes their place, and it may drop tombstones only if it includes the oldest table. Files not listed are leftovers and are deleted on open.
+Tables are listed **newest first**, and reads search them in that order. Entries carry no sequence number, so a compaction may only merge tables that are neighbours in this list, its output takes their place, and it may drop tombstones only if it includes the oldest table. Tables not listed and logs below `oldest_wal` are leftovers and are deleted on open. A new store writes an empty manifest before anything else, so tables without a manifest are corruption and are not deleted.
 
 ## Configuration
 
@@ -113,7 +116,7 @@ Those from the engine come from `Engine::stats`, so the engine needs no metrics 
 ```
 loadgen load [--addr --keys --value-size --connections --rate --seed --out]
 loadgen run  --scenario a|b|c|absent [--distribution zipfian|uniform --duration --warmup
-             --ramp-step --ramp-every, and the options of load]
+             --ramp-step --ramp-every --sample-secs, and the options of load]
 ```
 
 - `--rate 0` (default) is closed loop, for maximum throughput. With a rate, latency counts from when each request was due, and requests do not wait for earlier replies.
@@ -127,18 +130,22 @@ loadgen run  --scenario a|b|c|absent [--distribution zipfian|uniform --duration 
 bench/results/
   stage-<n>-<cloud|local>.md                    one summary per stage: before and after
   raw/<cloud|local>/<utc>-<git sha>/
-    env.json                                    versions, kernel, CPU, governor, disk model
-    settings.json                               parameters, CPU pinning, server configuration
+    env.json                                    versions, image digests, kernel, CPU, governor, disk model
+    settings.json                               parameters and CPU pinning
+    conf/<db>-<limit>-bloom<bits>/              configuration and command of each server
+    runs.jsonl                                  one line per measurement, deaths included
     <db>-<scenario>-run<k>.json                 loadgen report
     <db>-<scenario>-run<k>.resources.json       anon, file, peak, cpu_usec, bytes written
     summary.md  *.svg                           medians and charts
 ```
 
-`<scenario>` is `load`, `load-1-connection` (for M6), `<a|b|c>-<distribution>` at the target rate, or the same with `-max` in closed loop.
+`<scenario>` is `load`, `load-1-connection` (for M6), `<a|b|c>-<distribution>`, `absent-uniform`, `absent-nobloom` (dataset written with the filter off), each also with `-max` for closed loop, `ladder-<limit>`, `ramp`, `soak` or `memtier`.
 
-`make bench` ([`scripts/bench.py`](../scripts/bench.py)) runs the server in a `systemd` scope with a memory limit and reads its cgroup; server and generator are pinned to separate cores. On the local machine it refuses to run without the cgroup or the `performance` governor. Settings are variables: `KEYS`, `RATE`, `RUNS`, `DURATION`, `WARMUP`, `MEMORY_MAX`, `FSYNC`, `SERVER_CPUS`, `LOAD_CPUS`, `QUICK=1`.
+`make bench` ([`scripts/bench.py`](../scripts/bench.py)) runs estrato, Redis with AOF, Kvrocks and a [RESP server over Pebble](../bench/comparators/pebble) one after another, each in a Docker container on the host network with the same CPUs, the same memory limit, no swap and the same `fsync` policy; the generator is pinned to other cores. The data directory is flushed and dropped from the page cache before every start. Redis keeps the dataset in RAM, so it has a limit of its own and no memory ladder. A server that dies is recorded as a result and the run goes on. The configuration of each server is in [`databases.py`](../scripts/benchlib/databases.py): memtable and block cache follow the proportions of estrato's defaults at each limit, and no database compresses.
 
-On pull requests CI builds the base and the head, runs both on the same runner (`make perf-gate`) and fails when the median CPU per operation grows more than 20%.
+On the local machine it refuses to run without cgroup v2 or the `performance` governor, or with the data in RAM. Settings are variables: `DBS`, `SCENARIOS`, `KEYS`, `RATE`, `RUNS`, `DURATION`, `WARMUP`, `MEMORY`, `REDIS_MEMORY`, `LADDER`, `SOAK_DURATION`, `FSYNC`, `SERVER_CPUS`, `LOAD_CPUS`, `BENCH_DATA`, `QUICK=1`. The full run takes more than a day, most of it in the four soaks; `make charts DIR=<run>` redraws a partial one.
+
+On pull requests CI builds the base and the head, runs both as plain processes on the same runner (`make perf-gate`) and fails when the median CPU per operation grows more than 20%. A short `make bench` also runs when the suite changes.
 
 Cloud numbers are provisional and never share a graph with local ones. `make bench` records the machine, disk model included, with every run.
 

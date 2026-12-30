@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Benchmark harness. Standard library only.
+"""Benchmark harness. Standard library only; `run` also needs Docker.
 
-`bench.py run` measures the server and draws the charts (`make bench`).
+`bench.py run` compares estrato with Redis, Kvrocks and Pebble, each in a
+container with the same limits, and draws the charts (`make bench`).
+`bench.py report` redraws them from the files of a run.
 `bench.py gate` compares the CPU per operation of two server binaries (CI).
 
 Settings come from environment variables, so `make bench KEYS=100000` works.
@@ -10,21 +12,26 @@ Settings come from environment variables, so `make bench KEYS=100000` works.
 import argparse
 import json
 import os
-import random
 import re
 import shutil
-import socket
 import statistics
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
+from benchlib import databases, machine, report
+from benchlib.databases import parse_size
+from benchlib.servers import (Container, Died, Process, Sampler, ServerError, docker, free_port,
+                              fresh_directory)
+
 ROOT = Path(__file__).resolve().parent.parent
-KEY_BYTES = 16
 GATE_LIMIT = 1.20
+SCENARIOS = "load,a,b,c,absent,memtier,ladder,ramp,soak"
+# A step with a p99 above this ends the ramp.
+RAMP_BROKEN_US = 100_000
+MEMTIER_IMAGE = "redislabs/memtier_benchmark:2.2.0"
 
 
 def setting(name, default, quick=None):
@@ -39,238 +46,8 @@ def fail(message):
     sys.exit(f"bench: {message}")
 
 
-# Machine
-
-
-def read(path, default=""):
-    try:
-        return Path(path).read_text().strip()
-    except OSError:
-        return default
-
-
-def parse_cpus(text):
-    """`0-3,8` as a list."""
-    cpus = []
-    for part in filter(None, text.split(",")):
-        first, _, last = part.partition("-")
-        cpus.extend(range(int(first), int(last or first) + 1))
-    return cpus
-
-
-def default_pinning():
-    """Server and generator on separate physical cores; on a hybrid CPU the
-    server takes the performance cores."""
-    allowed = os.sched_getaffinity(0)
-    fast = set(parse_cpus(read("/sys/devices/cpu_core/cpus"))) & allowed
-    slow = set(parse_cpus(read("/sys/devices/cpu_atom/cpus"))) & allowed
-    if fast and slow:
-        return sorted(fast), sorted(slow)
-    cores = {}
-    for cpu in sorted(allowed):
-        siblings = read(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
-        cores.setdefault(siblings or str(cpu), []).append(cpu)
-    cores = list(cores.values())
-    if len(cores) < 2:
-        return [], []
-    half = len(cores) // 2
-    return sum(cores[:half], []), sum(cores[half:], [])
-
-
-def pinned(cpus, command):
-    if not cpus or not shutil.which("taskset"):
-        return command
-    return ["taskset", "-c", ",".join(map(str, cpus)), *command]
-
-
-def throttle_count(cpus):
-    return sum(
-        int(read(f"/sys/devices/system/cpu/cpu{cpu}/thermal_throttle/core_throttle_count", "0"))
-        for cpu in cpus
-    )
-
-
-def temperature_c():
-    temps = [int(read(p, "0")) for p in Path("/sys/class/thermal").glob("thermal_zone*/temp")]
-    return max(temps) / 1000 if temps else None
-
-
-def frequency_mhz(cpus):
-    paths = (f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq" for cpu in cpus)
-    values = [int(v) for v in map(read, paths) if v]
-    return sum(values) / len(values) / 1000 if values else None
-
-
-def cgroup_prefix(memory_max):
-    """The command that puts the server in its own cgroup, or why it cannot."""
-    if not Path("/sys/fs/cgroup/cgroup.controllers").exists():
-        return None, "cgroup v2 is not mounted at /sys/fs/cgroup"
-    if not shutil.which("systemd-run"):
-        return None, "systemd-run is not installed"
-    for scope in ([["--user"], []] if os.geteuid() == 0 else [["--user"]]):
-        command = ["systemd-run", *scope, "--scope", "--quiet",
-                   "-p", f"MemoryMax={memory_max}", "-p", "MemorySwapMax=0"]
-        probe = subprocess.run([*command, "--", "true"], capture_output=True, text=True)
-        if probe.returncode == 0:
-            return command, ""
-    return None, f"systemd-run failed: {probe.stderr.strip()}"
-
-
-# Server
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def ping(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1) as s:
-            s.sendall(b"*1\r\n$4\r\nPING\r\n")
-            return s.recv(16).startswith(b"+PONG")
-    except OSError:
-        return False
-
-
-class ServerError(Exception):
-    pass
-
-
-class Server:
-    """One server process on a fresh data directory."""
-
-    def __init__(self, binary, work, config, fsync, cpus=(), cgroup=None, log=None):
-        self.work = Path(work)
-        self.data = self.work / "data"
-        self.cpus = list(cpus)
-        self.port = free_port()
-        shutil.rmtree(self.data, ignore_errors=True)
-        self.data.mkdir(parents=True)
-
-        text = Path(config).read_text()
-        for key, value in {
-            "listen": f'"127.0.0.1:{self.port}"',
-            "metrics_listen": f'"127.0.0.1:{free_port()}"',
-            "data_dir": json.dumps(str(self.data)),
-            "fsync": f'"{fsync}"',
-        }.items():
-            text, found = re.subn(rf"(?m)^{key}\s*=.*$", lambda _: f"{key} = {value}", text)
-            if not found:
-                text += f"\n{key} = {value}\n"
-        (self.work / "server.toml").write_text(text)
-
-        command = pinned(self.cpus, [str(Path(binary).resolve()), "--config",
-                                     str(self.work / "server.toml")])
-        self.unit = None
-        if cgroup:
-            self.unit = f"estrato-bench-{os.getpid()}-{random.randrange(1 << 30)}"
-            command = [*cgroup, f"--unit={self.unit}", "--", *command]
-        self.log = Path(log or self.work / "server.log")
-        with self.log.open("ab") as out:
-            self.process = subprocess.Popen(command, stdout=out, stderr=out)
-        self._wait_until_ready()
-        self.cgroup = self._find_cgroup()
-
-    def _wait_until_ready(self, seconds=20):
-        deadline = time.monotonic() + seconds
-        while not ping(self.port):
-            if self.process.poll() is not None or time.monotonic() > deadline:
-                self.stop()
-                tail = self.log.read_text(errors="replace")[-2000:]
-                raise ServerError(f"the server did not answer PING:\n{tail}")
-            time.sleep(0.05)
-
-    def _find_cgroup(self):
-        if not self.unit:
-            return None
-        for line in read(f"/proc/{self.process.pid}/cgroup").splitlines():
-            if line.startswith("0::") and self.unit in line:
-                return Path("/sys/fs/cgroup" + line[3:])
-        self.stop()
-        raise ServerError("the server is not in the cgroup that was asked for")
-
-    @property
-    def source(self):
-        return "cgroup" if self.cgroup else "proc"
-
-    def _proc_status(self, field):
-        match = re.search(rf"(?m)^{field}:\s+(\d+) kB", read(f"/proc/{self.process.pid}/status"))
-        return int(match.group(1)) * 1024 if match else 0
-
-    def _cgroup_stat(self, name):
-        return dict(line.split() for line in read(self.cgroup / name).splitlines())
-
-    def cpu_usec(self):
-        if self.cgroup:
-            return int(self._cgroup_stat("cpu.stat")["usage_usec"])
-        fields = read(f"/proc/{self.process.pid}/stat").rpartition(")")[2].split()
-        return (int(fields[11]) + int(fields[12])) * 1_000_000 // os.sysconf("SC_CLK_TCK")
-
-    def memory(self):
-        """Anonymous and file bytes, never added together."""
-        if self.cgroup:
-            stat = self._cgroup_stat("memory.stat")
-            return int(stat["anon"]), int(stat["file"])
-        return self._proc_status("RssAnon"), self._proc_status("RssFile")
-
-    def peak(self):
-        """Highest total since the server started."""
-        if self.cgroup:
-            return int(read(self.cgroup / "memory.peak", "0"))
-        return self._proc_status("VmHWM")
-
-    def written_bytes(self):
-        """Bytes sent to the disk. `io.stat` needs a controller that user
-        sessions do not get, so this is the process accounting."""
-        match = re.search(r"(?m)^write_bytes: (\d+)", read(f"/proc/{self.process.pid}/io"))
-        return int(match.group(1)) if match else None
-
-    def data_bytes(self):
-        return sum(f.stat().st_size for f in self.data.rglob("*") if f.is_file())
-
-    def alive(self):
-        return self.process.poll() is None
-
-    def stop(self):
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(10)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-
-
-class Sampler(threading.Thread):
-    """Memory, temperature and clock, once a second."""
-
-    def __init__(self, server):
-        super().__init__(daemon=True)
-        self.server = server
-        self.samples = []
-        self.done = threading.Event()
-
-    def run(self):
-        start = time.monotonic()
-        last = False
-        while not last:
-            # One more sample after `finish`, so a short run has two.
-            last = self.done.wait(1 if self.samples else 0)
-            anon, file = self.server.memory()
-            self.samples.append({
-                "second": round(time.monotonic() - start),
-                "anon": anon,
-                "file": file,
-                "temperature_c": temperature_c(),
-                "frequency_mhz": frequency_mhz(self.server.cpus),
-            })
-
-    def finish(self):
-        self.done.set()
-        self.join()
-        return self.samples
+def say(message):
+    print(f"bench: {message}", flush=True)
 
 
 # Measurement
@@ -278,257 +55,433 @@ class Sampler(threading.Thread):
 
 def loadgen(binary, cpus, server, out, *args):
     command = [str(binary), *map(str, args), "--addr", f"127.0.0.1:{server.port}", "--out", str(out)]
-    result = subprocess.run(pinned(cpus, command), capture_output=True, text=True)
-    if result.returncode or not server.alive():
-        raise ServerError(f"loadgen or server failed: {result.stderr.strip()[-2000:]}")
+    result = subprocess.run(machine.pinned(cpus, command), capture_output=True, text=True)
+    if not server.alive():
+        raise Died(f"{server.death()} during the load\n{server.log_tail()}")
+    if result.returncode:
+        raise ServerError(f"loadgen failed: {result.stderr.strip()[-2000:]}")
     return json.loads(Path(out).read_text())
 
 
-def measure(binary, cpus, server, out, *args):
+def measure(binary, cpus, server, out, *args, interval=1):
     """One loadgen execution and what the server used during it."""
-    sampler = Sampler(server)
+    sampler = Sampler(server, interval)
     cpu, written = server.cpu_usec(), server.written_bytes()
-    throttled = throttle_count(server.cpus)
+    throttled = machine.throttle_count(server.cpus)
     sampler.start()
     try:
-        report = loadgen(binary, cpus, server, out, *args)
+        result = loadgen(binary, cpus, server, out, *args)
         cpu = server.cpu_usec() - cpu
+        written = server.written_bytes() - written
+        peak = server.peak()
     finally:
         samples = sampler.finish()
-    now_written = server.written_bytes()
     resources = {
         "source": server.source,
         "cpu_usec": cpu,
-        "cpu_usec_per_op": cpu / report["operations"] if report["operations"] else None,
-        "anon_max": max(s["anon"] for s in samples),
-        "file_max": max(s["file"] for s in samples),
-        "memory_peak": server.peak(),
-        "write_bytes": None if written is None else now_written - written,
-        "thermal_throttle_events": throttle_count(server.cpus) - throttled,
+        "cpu_usec_per_op": cpu / result["operations"] if result["operations"] else None,
+        "anon_max": max((s["anon"] for s in samples), default=0),
+        "file_max": max((s["file"] for s in samples), default=0),
+        "memory_peak": peak,
+        "write_bytes": written,
+        "thermal_throttle_events": machine.throttle_count(server.cpus) - throttled,
         "samples": samples,
     }
     Path(out).with_suffix(".resources.json").write_text(json.dumps(resources, indent=1))
-    return report, resources
-
-
-# Summary and charts
-
-
-def spread(values):
-    values = [v for v in values if v is not None]
-    if not values:
-        return None
-    return statistics.median(values), min(values), max(values)
-
-
-def cell(value, digits=0):
-    if value is None:
-        return "-"
-    median, low, high = value
-    if low == high:
-        return f"{median:,.{digits}f}"
-    return f"{median:,.{digits}f} ({low:,.{digits}f} to {high:,.{digits}f})"
-
-
-def chart(title, bars):
-    """Horizontal bars of medians, with a line from minimum to maximum."""
-    width, label, row = 760, 180, 26
-    top = max(high for _, (_, _, high) in bars) or 1
-    scale = (width - label - 100) / top
-    out = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" '
-        f'height="{50 + row * len(bars)}" font-family="sans-serif" font-size="12">',
-        '<rect width="100%" height="100%" fill="white"/>',
-        f'<text x="10" y="22" font-size="15" font-weight="bold">{title}</text>',
-    ]
-    for i, (name, (median, low, high)) in enumerate(bars):
-        y = 40 + i * row
-        out += [
-            f'<text x="{label - 8}" y="{y + 13}" text-anchor="end">{name}</text>',
-            f'<rect x="{label}" y="{y}" width="{median * scale:.1f}" height="18" fill="#3b6ea8"/>',
-            f'<line x1="{label + low * scale:.1f}" x2="{label + high * scale:.1f}" '
-            f'y1="{y + 9}" y2="{y + 9}" stroke="#111" stroke-width="2"/>',
-            f'<text x="{label + high * scale + 6:.1f}" y="{y + 13}">{median:,.1f}</text>',
-        ]
-    return "\n".join([*out, "</svg>\n"])
-
-
-def summarize(out, header, runs, notes):
-    """`runs` maps a scenario name to its list of (report, resources, rate)."""
-    lines = [
-        "# Benchmark summary", "", header, "",
-        "Median of the valid runs, with minimum and maximum. A run with errors or "
-        "thermal throttling is left out.", "",
-        "| Run | Runs | ops/s | CPU µs/op | p50 µs | p99 µs | p99.9 µs | Max µs | anon MiB | Note |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    charts = {"throughput": [], "cpu": [], "p99": []}
-    for name, results in runs.items():
-        valid = [(rep, res, rate) for rep, res, rate in results
-                 if not rep["errors"] and not res["thermal_throttle_events"]]
-        errors = sum(rep["errors"] for rep, _, _ in results)
-        hot = sum(1 for _, res, _ in results if res["thermal_throttle_events"])
-        note = []
-        if errors:
-            note.append(f"{errors} errors")
-        if hot:
-            note.append(f"{hot} throttled")
-        if any(rate and rep["throughput_ops_s"] < 0.99 * rate for rep, _, rate in valid):
-            note.append("saturated: latency is not at the target rate")
-        ops = spread(rep["throughput_ops_s"] for rep, _, _ in valid)
-        cpu = spread(res["cpu_usec_per_op"] for _, res, _ in valid)
-        latency = {q: spread(rep["latency_us"][q] for rep, _, _ in valid)
-                   for q in ("p50", "p99", "p999", "max")}
-        anon = spread(res["anon_max"] / 2**20 for _, res, _ in valid)
-        lines.append("| " + " | ".join([
-            name, f"{len(valid)}/{len(results)}", cell(ops), cell(cpu, 2),
-            *(cell(latency[q]) for q in latency), cell(anon), ", ".join(note),
-        ]) + " |")
-        fixed_rate = any(rate for _, _, rate in results)
-        if ops and not fixed_rate:
-            charts["throughput"].append((name, ops))
-        if cpu and fixed_rate:
-            charts["cpu"].append((name, cpu))
-        if latency["p99"] and fixed_rate:
-            charts["p99"].append((name, latency["p99"]))
-
-    titles = {"throughput": "Maximum throughput, ops/s", "cpu": "CPU per operation, µs",
-              "p99": "p99 latency at the target rate, µs"}
-    drawn = []
-    for key, bars in charts.items():
-        if bars:
-            (out / f"{key}.svg").write_text(chart(titles[key], bars))
-            drawn.append(f"![{titles[key]}]({key}.svg)")
-    (out / "summary.md").write_text("\n".join([*lines, "", *notes, "", *drawn]) + "\n")
+    return result, resources
 
 
 # make bench
 
 
-def run(args):
-    keys = setting("KEYS", 1_000_000, quick=100_000)
-    value_size = setting("VALUE_SIZE", 512)
-    connections = setting("CONNECTIONS", 64)
-    rate = setting("RATE", 20_000, quick=10_000)
-    runs = setting("RUNS", 5, quick=1)
-    duration = setting("DURATION", 60, quick=10)
-    max_duration = setting("MAX_DURATION", 30, quick=10)
-    warmup = setting("WARMUP", 300, quick=5)
-    fsync = setting("FSYNC", "always")
-    memory_max = setting("MEMORY_MAX", "2G")
-    scenarios = setting("SCENARIOS", "a,b,c").split(",")
-    distributions = setting("DISTRIBUTIONS", "zipfian,uniform").split(",")
-    m6_single_keys = setting("M6_KEYS", 5_000, quick=1_000)
-    server_bin = setting("SERVER", str(ROOT / "target/release/estrato-server"))
-    loadgen_bin = setting("LOADGEN", str(ROOT / "target/release/loadgen"))
-    work = Path(setting("BENCH_DATA", str(ROOT / "target/bench-data")))
+class Target:
+    """One database going through the scenarios."""
 
-    server_cpus, load_cpus = default_pinning()
-    server_cpus = parse_cpus(setting("SERVER_CPUS", "")) or server_cpus
-    load_cpus = parse_cpus(setting("LOAD_CPUS", "")) or load_cpus
+    def __init__(self, bench, db):
+        self.bench, self.db = bench, db
+        self.data = bench.work / db.name / "data"
+        self.memory = bench.redis_memory if db.in_memory else bench.memory
+        self.server = None
+        self.loaded = False
+        self.maximum = {}
 
-    # Numbers from the local machine are the official ones: refuse to produce
-    # them under conditions that would make them wrong.
-    official = args.machine == "local" and os.environ.get("QUICK") != "1"
-    governors = {read(f"/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_governor", "unknown")
-                 for c in server_cpus or os.sched_getaffinity(0)}
-    if official and governors != {"performance"} and not setting("ANY_GOVERNOR", 0):
-        fail(f"the CPU governor is {', '.join(sorted(governors))}, not performance.\n"
-             "Run `sudo cpupower frequency-set -g performance` "
-             "(or `powerprofilesctl set performance`), or pass ANY_GOVERNOR=1.")
-    cgroup, problem = cgroup_prefix(memory_max)
-    if not cgroup:
-        if official and not setting("NO_CGROUP", 0):
-            fail(f"cannot limit the server with a cgroup: {problem}. Pass NO_CGROUP=1 to "
-                 "measure without a memory limit.")
-        print(f"bench: no cgroup ({problem}); reading /proc and not limiting memory")
+    def start(self, memory=None, bloom_bits=10, fresh=False):
+        """A new container over the data on disk, with nothing of it cached."""
+        self.stop()
+        b, memory = self.bench, memory or self.memory
+        if fresh:
+            fresh_directory(self.data)
+        else:
+            machine.evict_page_cache(self.data)
+        b.drop_caches()
+        port, metrics_port = free_port(), free_port()
+        args = (port, b.fsync, parse_size(memory), bloom_bits, b.server_cpus)
+        conf = fresh_directory(b.out / "conf" / f"{self.db.name}-{memory}-bloom{bloom_bits}")
+        for name, text in self.db.files(*args, metrics_port).items():
+            (conf / name).write_text(text)
+        argv = self.db.argv(*args)
+        (conf / "command.txt").write_text(" ".join(argv) + "\n")
+        self.server = Container(f"estrato-bench-{self.db.name}", self.db.image, argv, port,
+                                self.data, conf, b.out / f"{self.db.name}.log", b.server_cpus,
+                                memory)
+        return self.server
 
-    out = Path(args.out).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    work.mkdir(parents=True, exist_ok=True)
-    env = subprocess.run([str(ROOT / "scripts/bench-env.sh"), str(work)],
-                         check=True, capture_output=True, text=True).stdout
-    (out / "env.json").write_text(env)
-    settings = {
-        "machine": args.machine, "keys": keys, "value_size": value_size,
-        "connections": connections, "rate": rate, "runs": runs, "duration": duration,
-        "max_duration": max_duration, "warmup": warmup, "fsync": fsync,
-        "memory_max": memory_max if cgroup else None, "server_cpus": server_cpus,
-        "load_cpus": load_cpus, "governors": sorted(governors),
-        "cgroup": bool(cgroup), "config": Path(args.config).read_text(),
-    }
-    (out / "settings.json").write_text(json.dumps(settings, indent=1))
+    def running(self):
+        """The server at the standard limit, started again if it is gone."""
+        if not (self.server and self.server.alive()):
+            self.start()
+        return self.server
 
-    def start(name):
-        return Server(server_bin, work, args.config, fsync, server_cpus, cgroup,
-                      log=out / f"{name}.log")
+    def stop(self):
+        if self.server:
+            self.server.stop()
+            self.server = None
 
-    def record(server, name, k, target, *lg_args):
-        print(f"bench: {name} run {k}", flush=True)
-        report, resources = measure(loadgen_bin, load_cpus, server,
-                                    out / f"estrato-{name}-run{k}.json", *lg_args)
-        results.setdefault(name, []).append((report, resources, target))
-        return report, resources
+    def record(self, scenario, run, rate=0, file=None, died=None, **extra):
+        line = {"db": self.db.name, "scenario": scenario, "run": run, "rate": rate,
+                "file": file, "died": died, "extra": extra}
+        with (self.bench.out / "runs.jsonl").open("a") as out:
+            out.write(json.dumps(line) + "\n")
 
-    results, notes = {}, []
-    dataset = ["--keys", keys, "--value-size", value_size]
-    logical = keys * (KEY_BYTES + value_size)
-    try:
-        single = None
-        if fsync == "always":
-            server = start("m6")
-            try:
-                single, _ = record(server, "load-1-connection", 1, 0, "load", "--keys",
-                                   m6_single_keys, "--value-size", value_size,
-                                   "--connections", 1)
-            finally:
-                server.stop()
+    def measure(self, server, scenario, run, rate, *args, interval=1, extra=None):
+        say(f"{self.db.name} {scenario} run {run}")
+        stem = f"{self.db.name}-{scenario}-run{run}"
+        result, _ = measure(self.bench.loadgen, self.bench.load_cpus, server,
+                            self.bench.out / f"{stem}.json", *args, interval=interval)
+        extra = dict(extra or {})
+        if scenario == "load":
+            extra["data_bytes"] = server.data_bytes()
+        self.record(scenario, run, rate, stem, **extra)
+        if scenario.endswith("-max"):
+            self.maximum.setdefault(scenario, []).append(result["throughput_ops_s"])
+        return result
 
-        server = start("server")
+    def mix(self, scenario, distribution):
+        b = self.bench
+        return ["run", "--scenario", scenario, "--distribution", distribution,
+                "--keys", b.keys, "--value-size", b.value_size, "--connections", b.connections]
+
+    def warm_up(self, server, mix, *rate):
+        if self.bench.warmup:
+            say(f"{self.db.name} warm-up, {self.bench.warmup} s")
+            loadgen(self.bench.loadgen, self.bench.load_cpus, server,
+                    self.bench.work / "warmup.json", *mix, *rate, "--duration", self.bench.warmup)
+
+    def max_throughput(self, scenario):
+        """The maximum of a mix, measured now if no scenario did before."""
+        name = f"{scenario}-zipfian-max"
+        if name not in self.maximum:
+            server = self.running()
+            probe = loadgen(self.bench.loadgen, self.bench.load_cpus, server,
+                            self.bench.work / "probe.json", *self.mix(scenario, "zipfian"),
+                            "--duration", self.bench.max_duration)
+            self.maximum[name] = [probe["throughput_ops_s"]]
+        return statistics.median(self.maximum[name])
+
+    # Scenarios
+
+    def guarded(self, scenario, step):
+        """A server that dies is a result, and the next scenario goes on."""
         try:
-            load, resources = record(server, "load", 1, 0, "load", *dataset,
-                                     "--connections", connections)
-            if load["errors"]:
-                fail(f"the ingest had {load['errors']} errors")
-            if resources["write_bytes"]:
-                notes.append(f"- Ingest wrote {resources['write_bytes'] / logical:.2f} bytes "
-                             "to disk per byte of key and value.")
-            notes.append(f"- Data directory after the ingest: {server.data_bytes() / logical:.2f} "
-                         "bytes per live byte.")
-            if single and single["throughput_ops_s"]:
-                ratio = load["throughput_ops_s"] / single["throughput_ops_s"]
-                notes.append(f"- M6: {connections} connections write {ratio:.1f}x as fast as one "
-                             "(target: at least 5x).")
+            step()
+        except Died as death:
+            say(f"{self.db.name} {scenario}: died, {str(death).splitlines()[0]}")
+            self.record(scenario, 1, died=str(death))
+            self.stop()
 
-            for scenario in scenarios:
-                for distribution in distributions:
-                    name = f"{scenario}-{distribution}"
-                    mix = ["run", "--scenario", scenario, "--distribution", distribution,
-                           *dataset, "--connections", connections]
-                    print(f"bench: {name} warmup, {warmup} s", flush=True)
-                    if warmup:
-                        loadgen(loadgen_bin, load_cpus, server, work / "warmup.json",
-                                *mix, "--rate", rate, "--duration", warmup)
-                    for k in range(1, runs + 1):
-                        record(server, name, k, rate, *mix, "--rate", rate,
-                               "--duration", duration)
-                    for k in range(1, runs + 1):
-                        record(server, f"{name}-max", k, 0, *mix, "--duration", max_duration)
+    def ingest(self, recorded):
+        b = self.bench
+        common = ["load", "--keys", b.keys, "--value-size", b.value_size]
+        if recorded and b.fsync == "always":
+            def single():
+                self.measure(self.start(fresh=True), "load-1-connection", 1, 0, "load", "--keys",
+                             b.m6_keys, "--value-size", b.value_size, "--connections", 1)
+            self.guarded("load-1-connection", single)
+
+        def load():
+            for run in range(1, (b.runs if recorded else 1) + 1):
+                server = self.start(fresh=True)
+                args = [*common, "--connections", b.connections]
+                if recorded:
+                    result = self.measure(server, "load", run, 0, *args)
+                else:
+                    result = loadgen(b.loadgen, b.load_cpus, server, b.work / "load.json", *args)
+                if result["errors"]:
+                    raise ServerError(f"the ingest had {result['errors']} errors")
+            self.loaded = True
+        self.guarded("load", load)
+
+    def steady(self, scenario, distribution, label):
+        """At the target rate, then in closed loop."""
+        b = self.bench
+        name = f"{label}-{distribution}"
+
+        def step():
+            server = self.running()
+            mix = self.mix(scenario, distribution)
+            self.warm_up(server, mix, "--rate", b.rate)
+            for run in range(1, b.runs + 1):
+                self.measure(server, name, run, b.rate, *mix, "--rate", b.rate,
+                             "--duration", b.duration)
+            for run in range(1, b.runs + 1):
+                self.measure(server, f"{name}-max", run, 0, *mix, "--duration", b.max_duration)
+        self.guarded(name, step)
+
+    def memtier(self):
+        b = self.bench
+
+        def step():
+            server = self.running()
+            if "absent-uniform-max" not in self.maximum:
+                self.measure(server, "absent-uniform-max", 1, 0, *self.mix("absent", "uniform"),
+                             "--duration", b.max_duration)
+            threads = max(1, min(len(b.load_cpus) or os.cpu_count(), b.connections))
+            say(f"{self.db.name} memtier")
+            cpus = ["--cpuset-cpus", ",".join(map(str, b.load_cpus))] if b.load_cpus else []
+            # Numbers of 1 to KEYS after a prefix of our keys: never a match, and
+            # inside the key range of the tables.
+            docker("run", "--rm", "--network", "host", *cpus,
+                   "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{b.out}:/out:Z", MEMTIER_IMAGE,
+                   "-s", "127.0.0.1", "-p", server.port, "--protocol", "redis", "-t", threads,
+                   "-c", max(1, b.connections // threads), "--ratio", "0:1",
+                   "--key-prefix", "key:00000", "--key-maximum", b.keys, "--key-pattern", "R:R",
+                   "--test-time", b.max_duration, "--hide-histogram",
+                   "--json-out-file", f"/out/memtier-{self.db.name}.json")
+            if not server.alive():
+                raise Died(f"{server.death()} during memtier")
+            stats = json.loads((b.out / f"memtier-{self.db.name}.json").read_text())
+            self.record("memtier", 1, ops=stats["ALL STATS"]["Totals"]["Ops/sec"])
+        self.guarded("memtier", step)
+
+    def ladder(self):
+        b = self.bench
+        mix = self.mix("b", "zipfian")
+        for limit in b.ladder:
+            def step():
+                server = self.start(memory=limit)
+                self.warm_up(server, mix)
+                for run in range(1, b.runs + 1):
+                    self.measure(server, f"ladder-{limit}", run, 0, *mix,
+                                 "--duration", b.max_duration)
+            self.guarded(f"ladder-{limit}", step)
+        self.stop()
+
+    def ramp(self):
+        """One fixed rate after another, until the server cannot keep up."""
+        b = self.bench
+
+        def step():
+            increase = max(1, int(self.max_throughput("b") / b.ramp_steps))
+            server = self.running()
+            mix = self.mix("b", "zipfian")
+            # The maximum of the closed loop is not the limit: a pipeline batches
+            # better, so the rate goes on up to three times it.
+            for number in range(1, 3 * b.ramp_steps + 1):
+                rate = number * increase
+                result = self.measure(server, "ramp", number, rate, *mix, "--rate", rate,
+                                      "--duration", b.ramp_every)
+                if (result["throughput_ops_s"] < 0.95 * rate
+                        or result["latency_us"]["p99"] > RAMP_BROKEN_US):
+                    break
+        self.guarded("ramp", step)
+
+    def soak(self):
+        b = self.bench
+
+        def step():
+            rate = max(1, int(self.max_throughput("a") * 0.7))
+            self.measure(self.running(), "soak", 1, rate, *self.mix("a", "zipfian"),
+                         "--rate", rate, "--duration", b.soak_duration,
+                         "--sample-secs", max(1, b.soak_duration // 720),
+                         interval=max(1, b.soak_duration // 3600))
+        self.guarded("soak", step)
+
+    def without_bloom(self):
+        """Reads of absent keys over a dataset written with no filter."""
+        b = self.bench
+
+        def step():
+            server = self.start(bloom_bits=0, fresh=True)
+            loadgen(b.loadgen, b.load_cpus, server, b.work / "load.json", "load", "--keys", b.keys,
+                    "--value-size", b.value_size, "--connections", b.connections)
+            mix = self.mix("absent", "uniform")
+            self.warm_up(server, mix, "--rate", b.rate)
+            for run in range(1, b.runs + 1):
+                self.measure(server, "absent-nobloom", run, b.rate, *mix, "--rate", b.rate,
+                             "--duration", b.duration)
+            for run in range(1, b.runs + 1):
+                self.measure(server, "absent-nobloom-max", run, 0, *mix,
+                             "--duration", b.max_duration)
+        self.guarded("absent-nobloom", step)
+
+    def run(self):
+        wanted = self.bench.scenarios
+        try:
+            self.ingest("load" in wanted)
+            if self.loaded:
+                for scenario in ("a", "b", "c"):
+                    if scenario in wanted:
+                        for distribution in self.bench.distributions:
+                            self.steady(scenario, distribution, scenario)
+                if "absent" in wanted:
+                    self.steady("absent", "uniform", "absent")
+                if "memtier" in wanted:
+                    self.memtier()
+                # The ladder restarts the server, so it runs before the two
+                # scenarios that pile up overwrites.
+                if "ladder" in wanted and not self.db.in_memory:
+                    self.ladder()
+                if "ramp" in wanted:
+                    self.ramp()
+                if "soak" in wanted:
+                    self.soak()
+            if "absent" in wanted and self.db.bloom_switch:
+                self.without_bloom()
         finally:
-            server.stop()
+            self.stop()
+            shutil.rmtree(self.data, ignore_errors=True)
+
+
+class Bench:
+    """The settings of one `make bench`."""
+
+    def __init__(self, args):
+        self.machine = args.machine
+        self.config = args.config
+        self.out = Path(args.out).resolve()
+        self.keys = setting("KEYS", 10_000_000, quick=100_000)
+        self.value_size = setting("VALUE_SIZE", 512)
+        self.connections = setting("CONNECTIONS", 64)
+        self.rate = setting("RATE", 20_000, quick=5_000)
+        self.runs = setting("RUNS", 5, quick=1)
+        self.duration = setting("DURATION", 60, quick=5)
+        self.max_duration = setting("MAX_DURATION", 30, quick=5)
+        self.warmup = setting("WARMUP", 300, quick=2)
+        self.fsync = setting("FSYNC", "always")
+        self.memory = setting("MEMORY", "256M")
+        self.redis_memory = setting("REDIS_MEMORY", "16G", quick="2G")
+        self.ladder = setting("LADDER", "1G,512M,256M,128M").split(",")
+        self.ramp_steps = setting("RAMP_STEPS", 8, quick=4)
+        self.ramp_every = setting("RAMP_EVERY", 30, quick=2)
+        self.soak_duration = setting("SOAK_DURATION", 6 * 3600, quick=20)
+        self.m6_keys = setting("M6_KEYS", 5_000, quick=500)
+        self.scenarios = setting("SCENARIOS", SCENARIOS).split(",")
+        self.distributions = setting("DISTRIBUTIONS", "zipfian,uniform", quick="zipfian").split(",")
+        self.databases = setting("DBS", "estrato,redis,kvrocks,pebble").split(",")
+        self.loadgen = setting("LOADGEN", str(ROOT / "target/release/loadgen"))
+        self.work = Path(setting("BENCH_DATA", str(ROOT / "target/bench-data"))).resolve()
+        server_cpus, load_cpus = machine.default_pinning()
+        self.server_cpus = machine.parse_cpus(setting("SERVER_CPUS", "")) or server_cpus
+        self.load_cpus = machine.parse_cpus(setting("LOAD_CPUS", "")) or load_cpus
+        self.can_drop_caches = os.access("/proc/sys/vm/drop_caches", os.W_OK)
+
+    def drop_caches(self):
+        if self.can_drop_caches:
+            try:
+                os.sync()
+                Path("/proc/sys/vm/drop_caches").write_text("3")
+            except OSError:
+                self.can_drop_caches = False
+
+    def check(self):
+        """Numbers from the local machine are the official ones: refuse to
+        produce them under conditions that would make them wrong."""
+        unknown = set(self.scenarios) - set(SCENARIOS.split(","))
+        if unknown:
+            fail(f"unknown scenarios: {', '.join(sorted(unknown))}. They are {SCENARIOS}.")
+        if not shutil.which("docker"):
+            fail("Docker is not installed. Every server of the comparison runs in a container.")
+        info = subprocess.run(["docker", "info", "-f", "{{.CgroupVersion}}"],
+                              capture_output=True, text=True)
+        if info.returncode:
+            fail(f"the Docker daemon does not answer: {info.stderr.strip()}")
+        if self.machine != "local" or os.environ.get("QUICK") == "1":
+            return
+        governors = machine.governors(self.server_cpus)
+        if governors != ["performance"] and not setting("ANY_GOVERNOR", 0):
+            fail(f"the CPU governor is {', '.join(governors)}, not performance.\n"
+                 "Run `sudo cpupower frequency-set -g performance` "
+                 "(or `powerprofilesctl set performance`), or pass ANY_GOVERNOR=1.")
+        if info.stdout.strip() != "2":
+            fail("Docker is not on cgroup v2, which the memory numbers are read from.")
+        filesystem = subprocess.run(["df", "--output=fstype", str(self.work)],
+                                    capture_output=True, text=True).stdout.split()[-1]
+        if filesystem in ("tmpfs", "ramfs"):
+            fail(f"{self.work} is in RAM ({filesystem}). Point BENCH_DATA at a disk.")
+
+
+def run(args):
+    bench = Bench(args)
+    bench.out.mkdir(parents=True, exist_ok=True)
+    bench.work.mkdir(parents=True, exist_ok=True)
+    bench.check()
+    all_databases = databases.all_databases(bench.config)
+    if set(bench.databases) - set(all_databases):
+        fail(f"DBS takes {', '.join(all_databases)}")
+    chosen = [all_databases[name] for name in bench.databases]
+
+    env = json.loads(subprocess.run([str(ROOT / "scripts/bench-env.sh"), str(bench.work)],
+                                    check=True, capture_output=True, text=True).stdout)
+    env["docker"] = docker("version", "-f", "{{.Server.Version}}")
+    try:
+        for db in chosen:
+            say(f"preparing {db.name}")
+            db.prepare()
+        if "memtier" in bench.scenarios:
+            docker("pull", "-q", MEMTIER_IMAGE)
+        env["databases"] = {db.name: db.describe() for db in chosen}
+        (bench.out / "env.json").write_text(json.dumps(env, indent=1))
+        settings = {key: value for key, value in vars(bench).items()
+                    if key not in ("out", "work", "loadgen", "config")}
+        settings |= {"governors": machine.governors(bench.server_cpus),
+                     "estrato_config": Path(bench.config).read_text()}
+        (bench.out / "settings.json").write_text(json.dumps(settings, indent=1))
+        (bench.out / "runs.jsonl").write_text("")
+
+        started = time.monotonic()
+        for db in chosen:
+            Target(bench, db).run()
+            # A partial report after each database: a full run takes many hours.
+            report.Report(bench.out).write()
     except ServerError as error:
         fail(str(error))
+    finally:
+        shutil.rmtree(bench.work, ignore_errors=True)
+    say(f"{(time.monotonic() - started) / 60:.0f} min, {bench.out / 'summary.md'}")
 
-    header = (f"Machine: **{args.machine}**{' (provisional)' if args.machine != 'local' else ''}. "
-              f"{keys:,} keys of {KEY_BYTES} bytes with {value_size}-byte values, "
-              f"{connections} connections, fsync `{fsync}`, target rate {rate:,}/s, "
-              + (f"memory limit {memory_max}." if cgroup else "no memory limit."))
-    summarize(out, header, results, notes)
-    shutil.rmtree(work, ignore_errors=True)
-    print(f"bench: {out / 'summary.md'}")
+
+def redraw(args):
+    say(report.Report(args.dir).write())
 
 
 # CI gate
+
+
+def override(config, values):
+    """The text of a configuration with some keys replaced."""
+    text = Path(config).read_text()
+    for key, value in values.items():
+        text, found = re.subn(rf"(?m)^{key}\s*=.*$", lambda _: f"{key} = {value}", text)
+        if not found:
+            text += f"\n{key} = {value}\n"
+    return text
+
+
+def start_process(binary, work, config, cpus=()):
+    """One estrato process on a fresh data directory, with no limit."""
+    work = Path(work)
+    data = fresh_directory(work / "data")
+    port = free_port()
+    (work / "server.toml").write_text(override(config, {
+        "listen": f'"127.0.0.1:{port}"',
+        "metrics_listen": f'"127.0.0.1:{free_port()}"',
+        "data_dir": json.dumps(str(data)),
+        # `interval`: the disk of a shared runner would set the size of each
+        # group commit, and with it the CPU per write.
+        "fsync": '"interval"',
+    }))
+    argv = [str(Path(binary).resolve()), "--config", str(work / "server.toml")]
+    return Process(argv, port, data, work / "server.log", cpus)
 
 
 def gate(args):
@@ -537,25 +490,23 @@ def gate(args):
     runs = setting("GATE_RUNS", 5)
     duration = setting("GATE_DURATION", 8)
     scenarios = setting("GATE_SCENARIOS", "a,c").split(",")
-    server_cpus, load_cpus = default_pinning()
+    server_cpus, load_cpus = machine.default_pinning()
     config = ROOT / "estrato.toml"
 
     def cpu_per_op(binary, work):
-        # `interval`: the disk of a shared runner would set the size of each
-        # group commit, and with it the CPU per write.
-        server = Server(binary, work, config, "interval", server_cpus)
+        server = start_process(binary, work, config, server_cpus)
         try:
             common = ["--keys", keys, "--connections", 32]
-            report = loadgen(args.loadgen, load_cpus, server, work / "load.json", "load", *common)
-            errors = report["errors"]
+            result = loadgen(args.loadgen, load_cpus, server, work / "load.json", "load", *common)
+            errors = result["errors"]
             costs = {}
             for scenario in scenarios:
                 mix = ["run", "--scenario", scenario, *common, "--rate", rate]
                 loadgen(args.loadgen, load_cpus, server, work / "w.json", *mix, "--duration", 2)
-                report, resources = measure(args.loadgen, load_cpus, server,
+                result, resources = measure(args.loadgen, load_cpus, server,
                                             work / f"{scenario}.json", *mix,
                                             "--duration", duration)
-                errors += report["errors"]
+                errors += result["errors"]
                 costs[scenario] = resources["cpu_usec_per_op"]
             if errors:
                 raise ServerError(f"{errors} errors from {binary}")
@@ -563,7 +514,7 @@ def gate(args):
         finally:
             server.stop()
 
-    def report(text):
+    def publish(text):
         print(text)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
@@ -573,9 +524,9 @@ def gate(args):
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         work = Path(tmp)
         try:
-            Server(args.base, work, config, "interval").stop()
+            start_process(args.base, work, config).stop()
         except (ServerError, OSError) as error:
-            report("Performance gate skipped: the base commit has no server that answers.")
+            publish("Performance gate skipped: the base commit has no server that answers.")
             print(error)
             return
 
@@ -584,7 +535,7 @@ def gate(args):
             for k in range(runs):
                 # Alternate the order, so a drifting runner hits both alike.
                 for side in ("base", "head") if k % 2 == 0 else ("head", "base"):
-                    print(f"bench: {side} run {k + 1}", flush=True)
+                    say(f"{side} run {k + 1}")
                     costs[side].append(cpu_per_op(getattr(args, side), work))
         except (ServerError, OSError) as error:
             fail(str(error))
@@ -598,7 +549,7 @@ def gate(args):
         lines.append(f"| {scenario} | {base:.2f} | {head:.2f} | {ratio:.2f} |")
         if ratio > GATE_LIMIT:
             worse.append(scenario)
-    report("\n".join(lines))
+    publish("\n".join(lines))
     if worse:
         fail(f"CPU per operation grew more than {GATE_LIMIT - 1:.0%} in: {', '.join(worse)}")
 
@@ -611,6 +562,9 @@ def main():
     command.add_argument("--machine", choices=["local", "cloud"], required=True)
     command.add_argument("--config", default=str(ROOT / "estrato.toml"))
     command.set_defaults(action=run)
+    command = commands.add_parser("report")
+    command.add_argument("dir", help="directory of a run, under bench/results/raw/")
+    command.set_defaults(action=redraw)
     command = commands.add_parser("gate")
     command.add_argument("--base", required=True, help="server binary of the base commit")
     command.add_argument("--head", required=True, help="server binary of this commit")

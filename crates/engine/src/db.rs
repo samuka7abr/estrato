@@ -1,36 +1,66 @@
-//! The engine: ties the memtables to what is on disk.
+//! The engine: the write path, and opening the store.
 //!
 //! A write goes to the log, is synced as the policy asks, and only then enters
 //! the memtable: a reader never sees what could still be lost by `kill -9`, and
 //! never waits for an `fsync`.
+//!
+//! A full memtable is frozen and a new log takes over; the flush thread turns
+//! the frozen one into a table and deletes its log. Only one can wait, so a
+//! write that fills the next one before that is done waits too.
 
+use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 
+use crate::log_sync::{LogSync, Syncer};
+use crate::manifest::Manifest;
+use crate::sstable::TableOptions;
+use crate::tree::{self, Tree, log_path, numbered};
 use crate::wal::{self, Position, Wal};
 use crate::{Entry, Error, FsyncPolicy, Memtable, Op, Options, Result, Stats, WriteBatch};
+
+/// A log this many times larger than a memtable is rotated even if the memtable
+/// has room, which happens when the same keys are written again and again. It
+/// bounds the disk used by logs and the time of a recovery.
+const LOG_CAP: u64 = 4;
 
 /// A key-value store in one directory. It is `Send + Sync`: share it behind an
 /// `Arc`. Every call blocks, so async callers choose the thread that pays.
 #[derive(Debug)]
 pub struct Engine {
-    active: RwLock<Memtable>,
+    tree: Arc<Tree>,
     /// Held for a whole write, which keeps the log and the memtable in step.
-    writer: Mutex<Wal>,
-    log: Arc<LogSync>,
+    writer: Mutex<Writer>,
+    memtable_bytes: usize,
     fsync: FsyncPolicy,
     /// Only with [`FsyncPolicy::Interval`].
+    syncer: Option<Syncer>,
+    /// `None` only while dropping.
     flusher: Option<Flusher>,
+    stall_nanos: AtomicU64,
     /// Locked, so that no second engine writes to the same directory.
     _directory: File,
+}
+
+/// The log being written.
+#[derive(Debug)]
+struct Writer {
+    wal: Wal,
+    bytes: u64,
+}
+
+#[derive(Debug)]
+struct Flusher {
+    /// Takes the number of the oldest log that the flush does not cover.
+    jobs: Sender<u64>,
+    thread: JoinHandle<()>,
 }
 
 impl Engine {
@@ -45,39 +75,79 @@ impl Engine {
         let directory = lock(dir)?;
         wal::sync_parent(dir)?;
 
+        let manifest = match Manifest::load(dir)? {
+            Some(manifest) => manifest,
+            None => first_manifest(dir)?,
+        };
+        let table_options = TableOptions::from(&options);
+        let tables = tree::open_tables(dir, &manifest, &table_options)?;
+        tree::delete_leftovers(dir, &manifest)?;
+
+        let logs = numbered(dir, "wal")?;
+        let mut next_file = manifest.next_file;
+        if let Some((newest, _)) = logs.last() {
+            next_file = next_file.max(newest + 1);
+        }
+        // The newest log stays the one being written.
         let mut active = Memtable::default();
-        let logs = logs(dir)?;
-        let wal = match logs.split_last() {
-            Some((newest, sealed)) => {
-                for path in sealed {
-                    wal::replay(path, Position::Sealed, |op| apply(&mut active, op))?;
-                }
-                wal::replay(newest, Position::Newest, |op| apply(&mut active, op))?;
-                Wal::open(newest)?
+        let (wal, bytes) = match logs.last() {
+            Some((_, path)) => {
+                wal::replay(path, Position::Newest, |op| apply(&mut active, op))?;
+                (Wal::open(path)?, fs::metadata(path)?.len())
             }
-            None => Wal::create(&dir.join("000001.wal"))?,
+            None => {
+                let wal = Wal::create(&log_path(dir, next_file))?;
+                next_file += 1;
+                (wal, wal::MAGIC.len() as u64)
+            }
         };
 
         let log = Arc::new(LogSync::new(wal.sync_handle()?));
-        let flusher = match options.fsync {
+        let tree = Arc::new(Tree::new(
+            dir.to_owned(),
+            table_options,
+            tables,
+            next_file,
+            Arc::clone(&log),
+        ));
+        // Older logs were frozen memtables that did not reach a table. They are
+        // flushed now, one at a time, so that recovery needs no more memory
+        // than writing did.
+        for pair in logs.windows(2) {
+            let ((_, path), (following, _)) = (&pair[0], &pair[1]);
+            let mut sealed = Memtable::default();
+            wal::replay(path, Position::Sealed, |op| apply(&mut sealed, op))?;
+            if !sealed.is_empty() {
+                tree.flush(&sealed, *following)?;
+            }
+        }
+        tree.update(|state| state.active = active);
+
+        let syncer = match options.fsync {
             FsyncPolicy::Always => None,
-            FsyncPolicy::Interval(every) => Some(Flusher::start(Arc::clone(&log), every)?),
+            FsyncPolicy::Interval(every) => Some(Syncer::start(log, every)?),
         };
+        let (jobs, queue) = mpsc::channel();
+        let flushes = Arc::clone(&tree);
+        let thread = thread::Builder::new()
+            .name("estrato-flush".into())
+            .spawn(move || flushes.run_flushes(queue))?;
         Ok(Self {
-            active: RwLock::new(active),
-            writer: Mutex::new(wal),
-            log,
+            tree,
+            writer: Mutex::new(Writer { wal, bytes }),
+            memtable_bytes: options.memtable_bytes,
             fsync: options.fsync,
-            flusher,
+            syncer,
+            flusher: Some(Flusher { jobs, thread }),
+            stall_nanos: AtomicU64::new(0),
             _directory: directory,
         })
     }
 
     /// Latest value of `key`, or `None` if it was never written or was deleted.
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        let active = self.active.read().unwrap_or_else(PoisonError::into_inner);
-        Ok(match active.get(key) {
-            Some(Entry::Value(value)) => Some(value.clone()),
+        Ok(match self.tree.lookup(key)? {
+            Some(Entry::Value(value)) => Some(value),
             Some(Entry::Tombstone) | None => None,
         })
     }
@@ -90,33 +160,37 @@ impl Engine {
     ///
     /// The result has one item per `Delete`, in order: whether the key existed
     /// at that point, counting earlier operations of the same batch.
+    ///
+    /// The memtable keeps copies of the keys and values: the batch may hold
+    /// slices of a larger buffer.
     pub fn write(&self, batch: &WriteBatch) -> Result<Vec<bool>> {
-        // A panic in the middle of a write leaves the log unknown, like an
-        // I/O error does.
-        let mut wal = self.writer.lock().map_err(|_| Error::Poisoned)?;
-        self.log.check()?;
-        match wal.append(batch) {
-            Ok(bytes) => self.log.written.fetch_add(bytes, Ordering::Release),
-            Err(error) => {
-                self.log.poisoned.store(true, Ordering::Release);
-                return Err(error);
+        let mut writer = self.writer()?;
+        let removed = self.log(&mut writer, batch)?;
+        self.tree.update(|state| {
+            for op in batch.ops() {
+                apply(&mut state.active, detached(op));
             }
-        };
-        if self.fsync == FsyncPolicy::Always {
-            self.log.sync()?;
-        }
-
-        let mut active = self.active.write().unwrap_or_else(PoisonError::into_inner);
-        let mut removed = Vec::new();
-        for op in batch.ops() {
-            if let Op::Delete { key } = op {
-                removed.push(matches!(active.get(key), Some(Entry::Value(_))));
-            }
-            // The memtable owns its bytes: a caller's `Bytes` may be a small
-            // slice of a large network buffer, which it would keep alive.
-            apply(&mut active, detached(op));
-        }
+        });
         Ok(removed)
+    }
+
+    /// [`Engine::write`] without the copy: the memtable takes the keys and
+    /// values of the batch, which is left empty whatever the outcome.
+    ///
+    /// Only for keys and values that own their memory. A slice of a network
+    /// buffer would keep the whole buffer alive, outside the memory budget.
+    pub fn write_owned(&self, batch: &mut WriteBatch) -> Result<Vec<bool>> {
+        let written = self.writer().and_then(|mut writer| {
+            let removed = self.log(&mut writer, batch)?;
+            self.tree.update(|state| {
+                for op in batch.drain() {
+                    apply(&mut state.active, op);
+                }
+            });
+            Ok(removed)
+        });
+        batch.clear();
+        written
     }
 
     pub fn put(&self, key: impl Into<Bytes>, value: impl Into<Bytes>) -> Result<()> {
@@ -135,30 +209,178 @@ impl Engine {
 
     /// Forces everything written so far to disk, whatever the fsync policy.
     pub fn sync(&self) -> Result<()> {
-        self.log.sync()
+        self.tree.log.sync()
+    }
+
+    /// Writes what is in the memtables to tables and returns when it is there.
+    pub fn flush(&self) -> Result<()> {
+        let mut writer = self.writer()?;
+        self.tree.healthy()?;
+        self.tree.wait_for_flush();
+        self.tree.healthy()?;
+        if !self.tree.state().active.is_empty() {
+            self.freeze(&mut writer)?;
+            self.tree.wait_for_flush();
+        }
+        self.tree.healthy()
     }
 
     pub fn stats(&self) -> Stats {
-        let active = self.active.read().unwrap_or_else(PoisonError::into_inner);
-        Stats {
-            memtable_active_bytes: active.approximate_bytes() as u64,
-            wal_bytes_total: self.log.written.load(Ordering::Relaxed),
-            wal_fsyncs_total: self.log.fsyncs.load(Ordering::Relaxed),
-            wal_fsync_nanos_total: self.log.fsync_nanos.load(Ordering::Relaxed),
+        let tree = &self.tree;
+        let state = tree.state();
+        let mut stats = Stats {
+            memtable_active_bytes: state.active.approximate_bytes() as u64,
+            memtable_frozen_bytes: state
+                .frozen
+                .as_ref()
+                .map_or(0, |frozen| frozen.approximate_bytes() as u64),
+            tables: state.tables.len() as u64,
+            table_bytes: state.tables.iter().map(|live| live.meta.bytes).sum(),
+            wal_bytes_total: tree.log.written.load(Ordering::Relaxed),
+            wal_fsyncs_total: tree.log.fsyncs.load(Ordering::Relaxed),
+            wal_fsync_nanos_total: tree.log.fsync_nanos.load(Ordering::Relaxed),
+            flushes_total: tree.flushes.load(Ordering::Relaxed),
+            flush_bytes_total: tree.flush_bytes.load(Ordering::Relaxed),
+            flush_nanos_total: tree.flush_nanos.load(Ordering::Relaxed),
+            write_stall_nanos_total: self.stall_nanos.load(Ordering::Relaxed),
             ..Stats::default()
+        };
+        tree.table_options.cache.fill(&mut stats);
+        stats
+    }
+
+    fn writer(&self) -> Result<MutexGuard<'_, Writer>> {
+        // A panic in the middle of a write leaves the log unknown, like an
+        // I/O error does.
+        self.writer.lock().map_err(|_| Error::Poisoned)
+    }
+
+    /// Everything that comes before the memtable: room for the batch, what its
+    /// deletes will find, and the log.
+    fn log(&self, writer: &mut Writer, batch: &WriteBatch) -> Result<Vec<bool>> {
+        self.tree.healthy()?;
+        self.make_room(writer)?;
+        // Looked up before the log: an unreadable table fails the whole write.
+        let removed = self.existing(batch.ops())?;
+        let log = &self.tree.log;
+        match writer.wal.append(batch) {
+            Ok(bytes) => {
+                writer.bytes += bytes;
+                log.written.fetch_add(bytes, Ordering::Release);
+            }
+            Err(error) => {
+                log.poison();
+                return Err(error);
+            }
         }
+        if self.fsync == FsyncPolicy::Always {
+            log.sync()?;
+        }
+        Ok(removed)
+    }
+
+    /// Freezes the memtable if it is full, after waiting for the flush of the
+    /// one before. A memtable passes its cap by one batch at most.
+    fn make_room(&self, writer: &mut Writer) -> Result<()> {
+        let cap = self.memtable_bytes;
+        let full = {
+            let state = self.tree.state();
+            !state.active.is_empty()
+                && (state.active.approximate_bytes() >= cap
+                    || writer.bytes >= LOG_CAP.saturating_mul(cap as u64))
+        };
+        if !full {
+            return Ok(());
+        }
+        if let Some(waited) = self.tree.wait_for_flush() {
+            self.stall_nanos
+                .fetch_add(waited.as_nanos() as u64, Ordering::Relaxed);
+            self.tree.healthy()?;
+        }
+        self.freeze(writer)
+    }
+
+    /// Starts a new log, freezes the memtable of the old one and hands it to
+    /// the flush thread, which must be idle.
+    fn freeze(&self, writer: &mut Writer) -> Result<()> {
+        let number = self.tree.new_file_number();
+        let path = log_path(self.tree.dir(), number);
+        writer.wal = self.tree.log.rotate(|| {
+            let wal = Wal::create(&path)?;
+            let handle = wal.sync_handle()?;
+            Ok((wal, handle))
+        })?;
+        writer.bytes = wal::MAGIC.len() as u64;
+        self.tree.update(|state| {
+            state.frozen = Some(Arc::new(std::mem::take(&mut state.active)));
+        });
+        self.tree.flush_started();
+        // The thread ends only when this end of the channel is dropped.
+        match &self.flusher {
+            Some(flusher) if flusher.jobs.send(number).is_ok() => Ok(()),
+            _ => {
+                self.tree.log.poison();
+                Err(Error::Poisoned)
+            }
+        }
+    }
+
+    /// For each delete of `ops`, in order, whether its key has a value then.
+    fn existing(&self, ops: &[Op]) -> Result<Vec<bool>> {
+        let mut existed = Vec::new();
+        if !ops.iter().any(|op| matches!(op, Op::Delete { .. })) {
+            return Ok(existed);
+        }
+        // What earlier operations of the batch leave behind.
+        let mut batch = HashMap::new();
+        for op in ops {
+            match op {
+                Op::Put { key, .. } => {
+                    batch.insert(key, true);
+                }
+                Op::Delete { key } => {
+                    existed.push(match batch.insert(key, false) {
+                        Some(before) => before,
+                        None => matches!(self.tree.lookup(key)?, Some(Entry::Value(_))),
+                    });
+                }
+            }
+        }
+        Ok(existed)
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        if let Some(flusher) = self.flusher.take() {
-            flusher.stop();
+        if let Some(Flusher { jobs, thread }) = self.flusher.take() {
+            // The thread finishes the flush it has and ends.
+            drop(jobs);
+            let _ = thread.join();
+        }
+        if let Some(syncer) = self.syncer.take() {
+            syncer.stop();
             // Best effort: nothing can be reported from here, and `interval`
             // promises nothing about these bytes before the next tick anyway.
-            let _ = self.log.sync();
+            let _ = self.tree.log.sync();
         }
     }
+}
+
+/// A new store has an empty manifest before it has any table, so that a lost
+/// one is never taken for a new store and its tables for leftovers.
+fn first_manifest(dir: &Path) -> Result<Manifest> {
+    if !numbered(dir, "sst")?.is_empty() {
+        return Err(Error::Corrupted {
+            path: dir.join(crate::manifest::FILE),
+            reason: "there are tables and no manifest",
+        });
+    }
+    let manifest = Manifest {
+        next_file: 1,
+        ..Manifest::default()
+    };
+    manifest.store(dir)?;
+    Ok(manifest)
 }
 
 fn apply(table: &mut Memtable, op: Op) {
@@ -189,115 +411,6 @@ fn lock(dir: &Path) -> io::Result<File> {
             "the data directory is open in another engine",
         )),
         Err(TryLockError::Error(error)) => Err(error),
-    }
-}
-
-/// The logs in `dir`, oldest first.
-fn logs(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut logs = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == "wal")
-            && let Some(number) = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| stem.parse::<u64>().ok())
-        {
-            logs.push((number, path));
-        }
-    }
-    logs.sort_unstable();
-    Ok(logs.into_iter().map(|(_, path)| path).collect())
-}
-
-/// What is known about how much of the log is on disk. It is the only place
-/// that calls `fsync` on the log being written, one call at a time: two
-/// concurrent ones could report a failure to only one of the callers.
-#[derive(Debug)]
-struct LogSync {
-    file: Mutex<SyncedFile>,
-    /// Bytes appended since the engine was opened.
-    written: AtomicU64,
-    fsyncs: AtomicU64,
-    fsync_nanos: AtomicU64,
-    /// An append or `fsync` failed.
-    poisoned: AtomicBool,
-}
-
-#[derive(Debug)]
-struct SyncedFile {
-    file: File,
-    /// Value of `written` covered by the last `fsync`.
-    up_to: u64,
-}
-
-impl LogSync {
-    fn new(file: File) -> Self {
-        Self {
-            file: Mutex::new(SyncedFile { file, up_to: 0 }),
-            written: AtomicU64::new(0),
-            fsyncs: AtomicU64::new(0),
-            fsync_nanos: AtomicU64::new(0),
-            poisoned: AtomicBool::new(false),
-        }
-    }
-
-    fn check(&self) -> Result<()> {
-        if self.poisoned.load(Ordering::Acquire) {
-            return Err(Error::Poisoned);
-        }
-        Ok(())
-    }
-
-    /// Returns once everything appended before the call is on disk.
-    fn sync(&self) -> Result<()> {
-        let mut synced = self.file.lock().map_err(|_| Error::Poisoned)?;
-        self.check()?;
-        let written = self.written.load(Ordering::Acquire);
-        if written == synced.up_to {
-            return Ok(());
-        }
-        let started = Instant::now();
-        if let Err(error) = synced.file.sync_data() {
-            self.poisoned.store(true, Ordering::Release);
-            return Err(error.into());
-        }
-        synced.up_to = written;
-        self.fsyncs.fetch_add(1, Ordering::Relaxed);
-        self.fsync_nanos
-            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        Ok(())
-    }
-}
-
-/// The thread of the interval `fsync`.
-#[derive(Debug)]
-struct Flusher {
-    /// Dropping it wakes the thread up to end.
-    stop: Sender<()>,
-    thread: JoinHandle<()>,
-}
-
-impl Flusher {
-    fn start(log: Arc<LogSync>, every: Duration) -> io::Result<Self> {
-        let (stop, stopped) = mpsc::channel::<()>();
-        let thread = thread::Builder::new()
-            .name("estrato-fsync".into())
-            .spawn(move || {
-                while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
-                    // A failure poisons the engine, and the next write says so.
-                    if log.sync().is_err() {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self { stop, thread })
-    }
-
-    fn stop(self) {
-        drop(self.stop);
-        // The thread only panics on a bug, which has already been reported.
-        let _ = self.thread.join();
     }
 }
 
@@ -337,7 +450,7 @@ mod tests {
     fn a_failed_write_disables_writes_until_the_next_open() {
         let (dir, engine) = open();
         engine.put("kept", "1").unwrap();
-        *engine.writer.lock().unwrap() = Wal::read_only(&dir.path().join("000001.wal"));
+        engine.writer.lock().unwrap().wal = Wal::read_only(&dir.path().join("000001.wal"));
 
         assert!(matches!(engine.put("lost", "2"), Err(Error::Io(_))));
         assert!(matches!(engine.put("after", "3"), Err(Error::Poisoned)));
