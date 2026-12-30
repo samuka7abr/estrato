@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use crate::log_sync::LogSync;
 use crate::manifest::{self, Manifest, TableMeta};
-use crate::sstable::{Table, TableWriter};
+use crate::sstable::{Table, TableOptions, TableWriter};
 use crate::{Entry, Error, Memtable, Result};
 
 #[derive(Debug)]
@@ -43,7 +43,7 @@ struct Flushing {
 #[derive(Debug)]
 pub(crate) struct Tree {
     dir: PathBuf,
-    block_bytes: usize,
+    pub(crate) table_options: TableOptions,
     state: RwLock<State>,
     /// The next number for a log or a table.
     next_file: AtomicU64,
@@ -58,14 +58,14 @@ pub(crate) struct Tree {
 impl Tree {
     pub(crate) fn new(
         dir: PathBuf,
-        block_bytes: usize,
+        table_options: TableOptions,
         tables: Vec<Arc<LiveTable>>,
         next_file: u64,
         log: Arc<LogSync>,
     ) -> Self {
         Self {
             dir,
-            block_bytes,
+            table_options,
             state: RwLock::new(State {
                 active: Memtable::default(),
                 frozen: None,
@@ -122,7 +122,7 @@ impl Tree {
         let started = Instant::now();
         let number = self.new_file_number();
         let path = table_path(&self.dir, number);
-        let mut writer = TableWriter::create(&path, self.block_bytes)?;
+        let mut writer = TableWriter::create(&path, &self.table_options)?;
         for (key, entry) in memtable.iter() {
             writer.add(key, entry)?;
         }
@@ -220,11 +220,15 @@ impl Tree {
 
 /// Opens the tables of the manifest, newest first, and checks that they are the
 /// ones it describes.
-pub(crate) fn open_tables(dir: &Path, manifest: &Manifest) -> Result<Vec<Arc<LiveTable>>> {
+pub(crate) fn open_tables(
+    dir: &Path,
+    manifest: &Manifest,
+    options: &TableOptions,
+) -> Result<Vec<Arc<LiveTable>>> {
     let mut tables = Vec::with_capacity(manifest.tables.len());
     for meta in &manifest.tables {
         let path = table_path(dir, meta.number);
-        let table = Table::open(&path)?;
+        let table = Table::open(&path, options)?;
         if TableMeta::of(meta.number, &table) != *meta {
             return Err(Error::Corrupted {
                 path,

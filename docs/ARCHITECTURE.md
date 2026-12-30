@@ -66,6 +66,8 @@ filter_block= bits  k:u8  crc:u32                                 stage 4
 footer      = index_off:u64 index_len:u32 filter_off:u64 filter_len:u32 entries:u64 version:u32 crc:u32 "ESTRSST1"
 ```
 
+Every table of an engine is written and opened with the same `TableOptions` (block size, filter bits, block cache), so flush, recovery and compaction build identical ones. `Table::iter` walks a table in key order straight from the file, for compaction.
+
 A block closes when it passes `block_bytes`, so a large value makes a large block. The `len` of the index counts the block's checksum, `version` is 1 and `filter_len` is 0 until stage 4. The in-memory index keeps keys in one buffer with offsets, not one allocation per key.
 
 ### Manifest

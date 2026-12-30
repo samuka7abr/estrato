@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use estrato_engine::sstable::{MAGIC, Table};
+use estrato_engine::sstable::{MAGIC, Table, TableOptions};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -37,12 +37,13 @@ fuzz_target!(|data: &[u8]| {
     let path = dir.path().join("000001.sst");
     fs::write(&path, bytes).unwrap();
 
-    let Ok(table) = Table::open(&path) else {
+    let Ok(table) = Table::open(&path, &TableOptions::default()) else {
         return;
     };
     for key in [table.smallest(), table.largest(), &data[..data.len().min(8)]] {
         let _ = table.get(key);
     }
+    table.iter().for_each(drop);
 });
 
 fn section(payload: &[u8]) -> Vec<u8> {

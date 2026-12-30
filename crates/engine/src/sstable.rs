@@ -8,17 +8,45 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bytes::Bytes;
 
 use crate::wal::{self, KIND_DELETE, KIND_PUT};
-use crate::{Entry, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Result};
+use crate::{BlockCache, Entry, Error, MAX_KEY_LEN, MAX_VALUE_LEN, Options, Result};
 
 /// Last bytes of every table.
 pub const MAGIC: [u8; 8] = *b"ESTRSST1";
 const VERSION: u32 = 1;
 const FOOTER_LEN: usize = 48;
 const CRC_LEN: usize = 4;
+
+/// How tables are written and read. One per engine: flush, recovery and
+/// compaction all build their tables with it.
+#[derive(Debug, Clone)]
+pub struct TableOptions {
+    /// A block closes when it passes this size.
+    pub block_bytes: usize,
+    /// 0 turns the bloom filter off.
+    pub bloom_bits_per_key: u8,
+    pub cache: Arc<BlockCache>,
+}
+
+impl From<&Options> for TableOptions {
+    fn from(options: &Options) -> Self {
+        Self {
+            block_bytes: options.block_bytes,
+            bloom_bits_per_key: options.bloom_bits_per_key,
+            cache: Arc::new(BlockCache::new(options.block_cache_bytes)),
+        }
+    }
+}
+
+impl Default for TableOptions {
+    fn default() -> Self {
+        Self::from(&Options::default())
+    }
+}
 
 /// A table open for reading.
 #[derive(Debug)]
@@ -86,7 +114,7 @@ impl Index {
 impl Table {
     /// Opens a table and loads its index. Every offset is checked here, so that
     /// a damaged file is an error and never a wrong answer.
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, _options: &TableOptions) -> Result<Self> {
         let file = File::open(path)?;
         let bytes = file.metadata()?.len();
         let body = bytes
@@ -153,6 +181,17 @@ impl Table {
         Ok(None)
     }
 
+    /// Every entry in key order, tombstones included, for compaction. It reads
+    /// the file and not the cache, which stays with what clients ask for.
+    /// Keys and values are slices of their block, so drop them as you go.
+    pub fn iter(&self) -> TableIter<'_> {
+        TableIter {
+            table: self,
+            next_block: 0,
+            block: Bytes::new(),
+        }
+    }
+
     /// The block with its checksum, verified.
     fn read_block(&self, block: Block) -> Result<Vec<u8>> {
         let mut bytes = vec![0; block.len as usize];
@@ -182,6 +221,55 @@ impl Table {
     }
 }
 
+/// See [`Table::iter`]. It ends after the first error.
+#[derive(Debug)]
+pub struct TableIter<'a> {
+    table: &'a Table,
+    next_block: usize,
+    /// What is left of the current block, without its checksum.
+    block: Bytes,
+}
+
+impl TableIter<'_> {
+    fn entry(&mut self) -> Result<(Bytes, Entry)> {
+        if self.block.is_empty() {
+            let mut bytes = self
+                .table
+                .read_block(self.table.index.blocks[self.next_block])?;
+            bytes.truncate(bytes.len() - CRC_LEN);
+            self.block = bytes.into();
+            self.next_block += 1;
+        }
+        let mut input = &self.block[..];
+        let (key, value) =
+            next_entry(&mut input).ok_or_else(|| corrupted(&self.table.path, "bad entry"))?;
+        let key = self.block.slice_ref(key);
+        let entry = match value {
+            Some(value) => Entry::Value(self.block.slice_ref(value)),
+            None => Entry::Tombstone,
+        };
+        let used = self.block.len() - input.len();
+        let _ = self.block.split_to(used);
+        Ok((key, entry))
+    }
+}
+
+impl Iterator for TableIter<'_> {
+    type Item = Result<(Bytes, Entry)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.block.is_empty() && self.next_block == self.table.index.blocks.len() {
+            return None;
+        }
+        let entry = self.entry();
+        if entry.is_err() {
+            self.block.clear();
+            self.next_block = self.table.index.blocks.len();
+        }
+        Some(entry)
+    }
+}
+
 /// Writes a table. Keys must be added in ascending order, and at least one.
 #[derive(Debug)]
 pub struct TableWriter {
@@ -197,13 +285,12 @@ pub struct TableWriter {
 }
 
 impl TableWriter {
-    /// A block closes when it passes `block_bytes`.
-    pub fn create(path: &Path, block_bytes: usize) -> Result<Self> {
+    pub fn create(path: &Path, options: &TableOptions) -> Result<Self> {
         let file = OpenOptions::new().write(true).create_new(true).open(path)?;
         Ok(Self {
             path: path.to_owned(),
             file: BufWriter::with_capacity(256 << 10, file),
-            block_bytes,
+            block_bytes: options.block_bytes,
             block: Vec::new(),
             smallest: Vec::new(),
             last_key: Vec::new(),
@@ -423,8 +510,15 @@ mod tests {
         format!("key{i:05}").into_bytes()
     }
 
+    fn options() -> TableOptions {
+        TableOptions {
+            block_bytes: 128,
+            ..TableOptions::default()
+        }
+    }
+
     fn write(path: &Path, count: u32) -> Table {
-        let mut writer = TableWriter::create(path, 128).unwrap();
+        let mut writer = TableWriter::create(path, &options()).unwrap();
         // Even numbers only, to have keys that are missing in between.
         for i in 0..count {
             writer.add(&key(2 * i), &entry(i)).unwrap();
@@ -437,7 +531,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.sst");
         let written = write(&path, 200);
-        let opened = Table::open(&path).unwrap();
+        let opened = Table::open(&path, &options()).unwrap();
 
         for table in [written, opened] {
             assert_eq!(table.smallest(), key(0));
@@ -454,13 +548,39 @@ mod tests {
     }
 
     #[test]
+    fn iter_yields_every_entry_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let table = write(&dir.path().join("t.sst"), 200);
+        let entries: Vec<_> = table.iter().map(Result::unwrap).collect();
+        let expected: Vec<_> = (0..200)
+            .map(|i| (Bytes::from(key(2 * i)), entry(i)))
+            .collect();
+        assert_eq!(entries, expected);
+    }
+
+    #[test]
+    fn iter_ends_at_the_first_damaged_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sst");
+        let table = write(&path, 200);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let second = table.index.blocks[1].offset as usize;
+        bytes[second] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut entries = table.iter().skip_while(Result::is_ok);
+        assert!(matches!(entries.next(), Some(Err(Error::Corrupted { .. }))));
+        assert!(entries.next().is_none());
+    }
+
+    #[test]
     fn any_damaged_byte_or_cut_is_caught() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.sst");
         write(&path, 20);
         let good = std::fs::read(&path).unwrap();
         let read_all = || -> Result<()> {
-            let table = Table::open(&path)?;
+            let table = Table::open(&path, &options())?;
             for i in 0..20 {
                 assert_eq!(table.get(&key(2 * i))?, Some(entry(i)));
             }
