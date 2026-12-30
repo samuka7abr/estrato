@@ -40,7 +40,7 @@ flowchart TB
 
 ### Status
 
-Stages 1 and 2 are done and tagged. Flush to SSTables, the sparse index, the manifest and the comparison suite are on `main`; their stage results are still to be published.
+Stages 1 and 2 are done. Flush to SSTables, the sparse index, the manifest and the comparison suite are on `main`; their stage results are still to be published.
 
 | Stage | Delivers |
 | --- | --- |
