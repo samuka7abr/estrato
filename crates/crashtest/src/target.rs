@@ -6,6 +6,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -261,6 +262,34 @@ fn start_server(binary: &Path, setup: &Setup) -> anyhow::Result<(Child, SocketAd
     Ok((child, listen))
 }
 
+/// A port below the range the kernel hands to outgoing connections (32768 up on
+/// Linux). A port picked in that range can be taken again before the server
+/// binds it, even by the connection attempts that wait for the server, which can
+/// connect to themselves.
 fn free_port() -> anyhow::Result<SocketAddr> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?)
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const FIRST: u32 = 10_000;
+    const COUNT: u32 = 20_000;
+    // Runs at the same time start far apart.
+    let start = std::process::id().wrapping_mul(131);
+    for _ in 0..COUNT {
+        let offset = start.wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)) % COUNT;
+        let port = u16::try_from(FIRST + offset)?;
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return Ok(listener.local_addr()?);
+        }
+    }
+    bail!("no free port between {FIRST} and {}", FIRST + COUNT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_for_the_server_is_never_an_ephemeral_one() {
+        let (first, second) = (free_port().unwrap(), free_port().unwrap());
+        assert!(first.port() < 32_768 && second.port() < 32_768);
+        assert_ne!(first, second);
+    }
 }
