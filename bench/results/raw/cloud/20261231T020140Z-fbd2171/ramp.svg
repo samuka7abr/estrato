@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="370" viewBox="0 0 760 370" font-family="sans-serif" font-size="12" fill="#191919">
+<rect width="760" height="370" fill="#ffffff"/>
+<text x="12" y="22" font-size="15" font-weight="bold">p99 latency as the offered rate grows, scenario B</text>
+<rect x="12" y="31" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="27" y="40" fill="#666666">estrato</text>
+<rect x="91" y="31" width="10" height="10" rx="2" fill="#f47230"/>
+<text x="106" y="40" fill="#666666">redis</text>
+<rect x="156" y="31" width="10" height="10" rx="2" fill="#00b894"/>
+<text x="171" y="40" fill="#666666">kvrocks</text>
+<rect x="235" y="31" width="10" height="10" rx="2" fill="#f2a600"/>
+<text x="250" y="40" fill="#666666">pebble</text>
+<line x1="64" x2="670" y1="320.0" y2="320.0" stroke="#e6e6e6"/>
+<text x="56" y="324.0" text-anchor="end" fill="#666666">100</text>
+<line x1="64" x2="670" y1="268.8" y2="268.8" stroke="#e6e6e6"/>
+<text x="56" y="272.8" text-anchor="end" fill="#666666">1,000</text>
+<line x1="64" x2="670" y1="217.6" y2="217.6" stroke="#e6e6e6"/>
+<text x="56" y="221.6" text-anchor="end" fill="#666666">10k</text>
+<line x1="64" x2="670" y1="166.4" y2="166.4" stroke="#e6e6e6"/>
+<text x="56" y="170.4" text-anchor="end" fill="#666666">100k</text>
+<line x1="64" x2="670" y1="115.2" y2="115.2" stroke="#e6e6e6"/>
+<text x="56" y="119.2" text-anchor="end" fill="#666666">1M</text>
+<line x1="64" x2="670" y1="64.0" y2="64.0" stroke="#e6e6e6"/>
+<text x="56" y="68.0" text-anchor="end" fill="#666666">10M</text>
+<text x="64.0" y="338" text-anchor="middle" fill="#666666">0</text>
+<text x="215.5" y="338" text-anchor="middle" fill="#666666">84.8k</text>
+<text x="367.0" y="338" text-anchor="middle" fill="#666666">170k</text>
+<text x="518.5" y="338" text-anchor="middle" fill="#666666">254k</text>
+<text x="670.0" y="338" text-anchor="middle" fill="#666666">339k</text>
+<text x="367.0" y="358" text-anchor="middle" fill="#666666">offered ops/s</text>
+<text x="14" y="192.0" transform="rotate(-90 14 192.0)" text-anchor="middle" fill="#666666">p99 µs (log)</text>
+<polyline points="97.4,273.4 130.8,285.6 164.1,269.1 197.5,238.3 230.9,192.9 264.3,177.2 297.7,144.7" fill="none" stroke="#2a78d6" stroke-width="2"/>
+<circle cx="97.4" cy="273.4" r="4" fill="#2a78d6" stroke="#ffffff" stroke-width="2"><title>estrato: 812</title></circle>
+<circle cx="130.8" cy="285.6" r="4" fill="#2a78d6" stroke="#ffffff" stroke-width="2"><title>estrato: 470</title></circle>
+<circle cx="164.1" cy="269.1" r="4" fill="#2a78d6" stroke="#ffffff" stroke-width="2"><title>estrato: 987</title></circle>
+<circle cx="197.5" cy="238.3" r="4" fill="#2a78d6" stroke="#ffffff" stroke-width="2"><title>estrato: 3,937</title></circle>
+<circle cx="230.9" cy="192.9" r="4" fill="#2a78d6" stroke="#ffffff" stroke-width="2"><title>estrato: 30,383</title></circle>
+<circle cx="264.3" cy="177.2" r="4" fill="#2a78d6" stroke="#ffffff" stroke-width="2"><title>estrato: 61,567</title></circle>
+<circle cx="297.7" cy="144.7" r="4" fill="#2a78d6" stroke="#ffffff" stroke-width="2"><title>estrato: 264,959</title></circle>
+<polyline points="114.5,281.6 165.0,275.0 215.5,248.3 266.0,176.7 316.5,248.1 367.0,247.8 417.5,246.9 468.0,245.5 518.5,244.5 569.0,244.7 619.5,241.1 670.0,228.1" fill="none" stroke="#f47230" stroke-width="2"/>
+<circle cx="114.5" cy="281.6" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 562</title></circle>
+<circle cx="165.0" cy="275.0" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 757</title></circle>
+<circle cx="215.5" cy="248.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 2,519</title></circle>
+<circle cx="266.0" cy="176.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 63,039</title></circle>
+<circle cx="316.5" cy="248.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 2,539</title></circle>
+<circle cx="367.0" cy="247.8" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 2,567</title></circle>
+<circle cx="417.5" cy="246.9" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 2,673</title></circle>
+<circle cx="468.0" cy="245.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 2,849</title></circle>
+<circle cx="518.5" cy="244.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 2,989</title></circle>
+<circle cx="569.0" cy="244.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 2,961</title></circle>
+<circle cx="619.5" cy="241.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 3,477</title></circle>
+<circle cx="670.0" cy="228.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>redis: 6,247</title></circle>
+<polyline points="104.7,290.7 145.4,262.5 186.1,206.9 226.9,69.3" fill="none" stroke="#00b894" stroke-width="2"/>
+<circle cx="104.7" cy="290.7" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>kvrocks: 374</title></circle>
+<circle cx="145.4" cy="262.5" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>kvrocks: 1,328</title></circle>
+<circle cx="186.1" cy="206.9" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>kvrocks: 16,183</title></circle>
+<circle cx="226.9" cy="69.3" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>kvrocks: 7,888,895</title></circle>
+<polyline points="84.5,270.8 104.9,267.2 125.4,249.2 145.9,82.3" fill="none" stroke="#f2a600" stroke-width="2"/>
+<circle cx="84.5" cy="270.8" r="4" fill="#f2a600" stroke="#ffffff" stroke-width="2"><title>pebble: 916</title></circle>
+<circle cx="104.9" cy="267.2" r="4" fill="#f2a600" stroke="#ffffff" stroke-width="2"><title>pebble: 1,073</title></circle>
+<circle cx="125.4" cy="249.2" r="4" fill="#f2a600" stroke="#ffffff" stroke-width="2"><title>pebble: 2,417</title></circle>
+<circle cx="145.9" cy="82.3" r="4" fill="#f2a600" stroke="#ffffff" stroke-width="2"><title>pebble: 4,382,719</title></circle>
+<text x="234.9" y="73.3" font-size="11">kvrocks</text>
+<text x="153.9" y="86.3" font-size="11">pebble</text>
+<text x="305.7" y="148.7" font-size="11">estrato</text>
+<text x="678.0" y="232.1" font-size="11">redis</text>
+</svg>

@@ -1,0 +1,120 @@
+{
+ "source": "cgroup",
+ "cpu_usec": 12866979,
+ "cpu_usec_per_op": 42.68051095955843,
+ "anon_max": 152137728,
+ "file_max": 117846016,
+ "memory_peak": 268435456,
+ "write_bytes": 332861440,
+ "thermal_throttle_events": 0,
+ "samples": [
+  {
+   "second": 0,
+   "unix": 1798685586.898147,
+   "compaction_work": null,
+   "anon": 139894784,
+   "file": 115146752,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 1,
+   "unix": 1798685587.8994803,
+   "compaction_work": null,
+   "anon": 137080832,
+   "file": 117846016,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 2,
+   "unix": 1798685588.9003077,
+   "compaction_work": null,
+   "anon": 145829888,
+   "file": 108351488,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 3,
+   "unix": 1798685589.9011629,
+   "compaction_work": null,
+   "anon": 139739136,
+   "file": 113942528,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 4,
+   "unix": 1798685590.9021504,
+   "compaction_work": null,
+   "anon": 139751424,
+   "file": 113909760,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 5,
+   "unix": 1798685591.9031014,
+   "compaction_work": null,
+   "anon": 145281024,
+   "file": 108482560,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 6,
+   "unix": 1798685592.9039054,
+   "compaction_work": null,
+   "anon": 151621632,
+   "file": 101888000,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 7,
+   "unix": 1798685593.9047754,
+   "compaction_work": null,
+   "anon": 151875584,
+   "file": 101527552,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 8,
+   "unix": 1798685594.9056427,
+   "compaction_work": null,
+   "anon": 151875584,
+   "file": 101756928,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 9,
+   "unix": 1798685595.90657,
+   "compaction_work": null,
+   "anon": 152137728,
+   "file": 100401152,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 10,
+   "unix": 1798685596.9074388,
+   "compaction_work": null,
+   "anon": 143753216,
+   "file": 109199360,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 10,
+   "unix": 1798685597.0242867,
+   "compaction_work": null,
+   "anon": 143818752,
+   "file": 109236224,
+   "temperature_c": null,
+   "frequency_mhz": null
+  }
+ ]
+}

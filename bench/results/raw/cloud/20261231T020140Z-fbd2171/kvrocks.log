@@ -1,0 +1,151 @@
+[2026-12-31T02:44:21.266052+00:00][I][main.cc:168] kvrocks version 2.14.0 (commit a71eb42f)
+[2026-12-31T02:44:21.393446+00:00][I][storage.cc:407] [storage] Success to load the data from disk: 9 ms
+[2026-12-31T02:44:21.403776+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.404689+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.404821+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.404932+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.405022+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.405109+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.405194+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.405352+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:35639
+[2026-12-31T02:44:21.407194+00:00][I][worker.cc:596] [worker] Thread #139880363411136 started
+[2026-12-31T02:44:21.407259+00:00][I][worker.cc:596] [worker] Thread #139880371803840 started
+[2026-12-31T02:44:21.407283+00:00][I][worker.cc:596] [worker] Thread #139880380196544 started
+[2026-12-31T02:44:21.407321+00:00][I][worker.cc:596] [worker] Thread #139880455730880 started
+[2026-12-31T02:44:21.407373+00:00][I][worker.cc:596] [worker] Thread #139880447338176 started
+[2026-12-31T02:44:21.407396+00:00][I][worker.cc:596] [worker] Thread #139880438945472 started
+[2026-12-31T02:44:21.407431+00:00][I][worker.cc:596] [worker] Thread #139880430552768 started
+[2026-12-31T02:44:21.407456+00:00][I][worker.cc:596] [worker] Thread #139880422160064 started
+[2026-12-31T02:44:21.407582+00:00][I][server.cc:245] [server] Ready to accept connections
+[2026-12-31T02:44:22.373394+00:00][I][main.cc:168] kvrocks version 2.14.0 (commit a71eb42f)
+[2026-12-31T02:44:22.407104+00:00][I][storage.cc:407] [storage] Success to load the data from disk: 9 ms
+[2026-12-31T02:44:22.418150+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.419078+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.419183+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.419258+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.419370+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.419461+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.419555+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.419642+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:53397
+[2026-12-31T02:44:22.421219+00:00][I][worker.cc:596] [worker] Thread #139789416220352 started
+[2026-12-31T02:44:22.421256+00:00][I][worker.cc:596] [worker] Thread #139789424613056 started
+[2026-12-31T02:44:22.421286+00:00][I][worker.cc:596] [worker] Thread #139789433005760 started
+[2026-12-31T02:44:22.421314+00:00][I][worker.cc:596] [worker] Thread #139789508540096 started
+[2026-12-31T02:44:22.421334+00:00][I][worker.cc:596] [worker] Thread #139789500147392 started
+[2026-12-31T02:44:22.421376+00:00][I][worker.cc:596] [worker] Thread #139789491754688 started
+[2026-12-31T02:44:22.421409+00:00][I][worker.cc:596] [worker] Thread #139789483361984 started
+[2026-12-31T02:44:22.421439+00:00][I][worker.cc:596] [worker] Thread #139789474969280 started
+[2026-12-31T02:44:22.421560+00:00][I][server.cc:245] [server] Ready to accept connections
+[2026-12-31T02:44:23.417826+00:00][I][main.cc:168] kvrocks version 2.14.0 (commit a71eb42f)
+[2026-12-31T02:44:23.452637+00:00][I][storage.cc:407] [storage] Success to load the data from disk: 9 ms
+[2026-12-31T02:44:23.463438+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.464258+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.464363+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.464458+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.464552+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.464643+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.464731+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.464815+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:57359
+[2026-12-31T02:44:23.467049+00:00][I][worker.cc:596] [worker] Thread #140216710940352 started
+[2026-12-31T02:44:23.467082+00:00][I][worker.cc:596] [worker] Thread #140216719333056 started
+[2026-12-31T02:44:23.467110+00:00][I][worker.cc:596] [worker] Thread #140216727725760 started
+[2026-12-31T02:44:23.467145+00:00][I][worker.cc:596] [worker] Thread #140216803260096 started
+[2026-12-31T02:44:23.467179+00:00][I][worker.cc:596] [worker] Thread #140216794867392 started
+[2026-12-31T02:44:23.467205+00:00][I][worker.cc:596] [worker] Thread #140216786474688 started
+[2026-12-31T02:44:23.467231+00:00][I][worker.cc:596] [worker] Thread #140216778081984 started
+[2026-12-31T02:44:23.467260+00:00][I][worker.cc:596] [worker] Thread #140216769689280 started
+[2026-12-31T02:44:23.467352+00:00][I][server.cc:245] [server] Ready to accept connections
+: metadata, file path: /data/db/000113.sst, file size: 135924253, job_id: 54, reason: compaction, status: OK
+[2026-12-31T02:46:07.591778+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000114.sst, file size: 105012050, job_id: 54, reason: compaction, status: OK
+[2026-12-31T02:46:07.591825+00:00][I][event_listener.cc:124] [event_listener/subcompaction_completed] column family: metadata, job_id: 54, compaction reason: LevelMaxLevelSize, output compression type: no, base input level(files): 5, output level(files): 6, input bytes: 0, output bytes: 0, is_manual_compaction: no, elapsed(micro): 0
+[2026-12-31T02:46:07.596134+00:00][I][event_listener.cc:103] [event_listener/compaction_completed] column family: metadata, job_id: 54, compaction reason: LevelMaxLevelSize, output compression type: no, base input level(files): 5(2), output level(files): 6(2), input bytes: 240959808, output bytes: 240936303, is_manual_compaction: no, elapsed(micro): 608607
+[2026-12-31T02:46:07.612855+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000074.sst, status: OK
+[2026-12-31T02:46:07.658049+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000110.sst, status: OK
+[2026-12-31T02:46:13.464410+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 11, job_id: 55, reason: Write Buffer Full
+[2026-12-31T02:46:13.503663+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000116.sst, file size: 28942636, job_id: 55, reason: flush, status: OK
+[2026-12-31T02:46:13.504265+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 11, job_id: 55, file: /data/db/000116.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 1948987, smallest seqno: 1896315
+ly: metadata, file path: /data/db/000112.sst, file size: 135926062, job_id: 51, reason: compaction, status: OK
+[2026-12-31T02:48:12.053055+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000113.sst, file size: 9837185, job_id: 51, reason: compaction, status: OK
+[2026-12-31T02:48:12.053272+00:00][I][event_listener.cc:124] [event_listener/subcompaction_completed] column family: metadata, job_id: 51, compaction reason: LevelMaxLevelSize, output compression type: no, base input level(files): 5, output level(files): 6, input bytes: 0, output bytes: 0, is_manual_compaction: no, elapsed(micro): 0
+[2026-12-31T02:48:12.058244+00:00][I][event_listener.cc:103] [event_listener/compaction_completed] column family: metadata, job_id: 51, compaction reason: LevelMaxLevelSize, output compression type: no, base input level(files): 5(2), output level(files): 6(3), input bytes: 281692844, output bytes: 281686559, is_manual_compaction: no, elapsed(micro): 804051
+[2026-12-31T02:48:12.082793+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000075.sst, status: OK
+[2026-12-31T02:48:12.124615+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000108.sst, status: OK
+[2026-12-31T02:48:15.911159+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 11, job_id: 52, reason: Write Buffer Full
+[2026-12-31T02:48:15.949603+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000115.sst, file size: 28937590, job_id: 52, reason: flush, status: OK
+[2026-12-31T02:48:15.950334+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 11, job_id: 52, file: /data/db/000115.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 1949005, smallest seqno: 1896329
+:111] [connection] Removing client: 127.0.0.1:58436, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113188+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58528, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113193+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58542, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113197+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58556, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113200+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58594, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113202+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58636, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113204+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58654, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113205+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58656, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113207+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58754, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113228+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58694, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+[2026-12-31T03:01:37.113243+00:00][E][redis_connection.cc:111] [connection] Removing client: 127.0.0.1:58716, error: Connection reset by peer, SSL Error: error:00000000:lib(0)::reason(0)
+er] Listening on: 127.0.0.1:55049
+[2026-12-31T03:01:37.763778+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:55049
+[2026-12-31T03:01:37.763834+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:55049
+[2026-12-31T03:01:37.763889+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:55049
+[2026-12-31T03:01:37.763942+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:55049
+[2026-12-31T03:01:37.763996+00:00][I][worker.cc:76] [worker] Listening on: 127.0.0.1:55049
+[2026-12-31T03:01:37.764913+00:00][I][worker.cc:596] [worker] Thread #140524644173504 started
+[2026-12-31T03:01:37.764956+00:00][I][worker.cc:596] [worker] Thread #140524652566208 started
+[2026-12-31T03:01:37.764967+00:00][I][worker.cc:596] [worker] Thread #140524660958912 started
+[2026-12-31T03:01:37.764992+00:00][I][worker.cc:596] [worker] Thread #140524695582400 started
+[2026-12-31T03:01:37.765020+00:00][I][worker.cc:596] [worker] Thread #140524687189696 started
+[2026-12-31T03:01:37.765034+00:00][I][worker.cc:596] [worker] Thread #140524678796992 started
+[2026-12-31T03:01:37.765061+00:00][I][worker.cc:596] [worker] Thread #140524670404288 started
+[2026-12-31T03:01:37.765076+00:00][I][worker.cc:596] [worker] Thread #140524635780800 started
+[2026-12-31T03:01:37.778624+00:00][I][server.cc:245] [server] Ready to accept connections
+[2026-12-31T03:02:17.239858+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 12, job_id: 3, reason: Write Buffer Full
+[2026-12-31T03:02:17.389942+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000216.sst, file size: 20094346, job_id: 3, reason: flush, status: OK
+[2026-12-31T03:02:17.392766+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 12, job_id: 3, file: /data/db/000216.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 4027125, smallest seqno: 3845529
+0][I][event_listener.cc:92] [event_listener/compaction_begin] column family: metadata, job_id: 6, compaction reason: LevelMaxLevelSize, output compression type: no, base input level(files): 5(4), output level(files): 6(0), input bytes: 300950799, output bytes: 0, is_manual_compaction: no
+[2026-12-31T03:02:47.290733+00:00][I][event_listener.cc:116] [event_listener/subcompaction_begin] column family: metadata, job_id: 6, compaction reason: LevelMaxLevelSize, output compression type: no
+[2026-12-31T03:02:47.707458+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000228.sst, file size: 135927166, job_id: 6, reason: compaction, status: OK
+[2026-12-31T03:02:48.099743+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000229.sst, file size: 135927161, job_id: 6, reason: compaction, status: OK
+[2026-12-31T03:02:48.139908+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000230.sst, file size: 9858054, job_id: 6, reason: compaction, status: OK
+[2026-12-31T03:02:48.140366+00:00][I][event_listener.cc:124] [event_listener/subcompaction_completed] column family: metadata, job_id: 6, compaction reason: LevelMaxLevelSize, output compression type: no, base input level(files): 5, output level(files): 6, input bytes: 0, output bytes: 0, is_manual_compaction: no, elapsed(micro): 0
+[2026-12-31T03:02:48.147787+00:00][I][event_listener.cc:103] [event_listener/compaction_completed] column family: metadata, job_id: 6, compaction reason: LevelMaxLevelSize, output compression type: no, base input level(files): 5(4), output level(files): 6(3), input bytes: 300950799, output bytes: 281712381, is_manual_compaction: no, elapsed(micro): 849716
+[2026-12-31T03:03:09.543233+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 12, job_id: 7, reason: Write Buffer Full
+ata, job_id: 5, compaction reason: LevelL0FilesNum, output compression type: no, base input level(files): 0, output level(files): 5, input bytes: 0, output bytes: 0, is_manual_compaction: no, elapsed(micro): 0
+[2026-12-31T03:03:35.564681+00:00][I][event_listener.cc:103] [event_listener/compaction_completed] column family: metadata, job_id: 5, compaction reason: LevelL0FilesNum, output compression type: no, base input level(files): 0(5), output level(files): 5(2), input bytes: 164186025, output bytes: 127797373, is_manual_compaction: no, elapsed(micro): 553127
+[2026-12-31T03:03:35.596104+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000227.sst, status: OK
+[2026-12-31T03:03:35.600767+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000232.sst, status: OK
+[2026-12-31T03:03:35.600984+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000235.sst, status: OK
+[2026-12-31T03:03:35.604602+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000241.sst, status: OK
+[2026-12-31T03:03:35.608136+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000243.sst, status: OK
+[2026-12-31T03:03:46.633436+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 13, job_id: 6, reason: Write Buffer Full
+[2026-12-31T03:03:46.691058+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000247.sst, file size: 12195395, job_id: 6, reason: flush, status: OK
+[2026-12-31T03:03:46.693550+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 13, job_id: 6, file: /data/db/000247.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 4423457, smallest seqno: 4371241
+db, sst file: /data/db/000259.sst, status: OK
+[2026-12-31T03:04:28.550417+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000261.sst, status: OK
+[2026-12-31T03:04:28.553066+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000263.sst, status: OK
+[2026-12-31T03:04:28.555053+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000265.sst, status: OK
+[2026-12-31T03:04:28.557856+00:00][I][event_listener.cc:194] [event_listener/table_file_deleted] db: /data/db, sst file: /data/db/000267.sst, status: OK
+[2026-12-31T03:04:33.938936+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 12, job_id: 10, reason: Write Buffer Full
+[2026-12-31T03:04:33.988396+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000271.sst, file size: 7098955, job_id: 10, reason: flush, status: OK
+[2026-12-31T03:04:33.990420+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 12, job_id: 10, file: /data/db/000271.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 4616123, smallest seqno: 4590932
+[2026-12-31T03:04:39.995193+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 13, job_id: 11, reason: Write Buffer Full
+[2026-12-31T03:04:40.046148+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000273.sst, file size: 7117519, job_id: 11, reason: flush, status: OK
+[2026-12-31T03:04:40.048078+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 13, job_id: 11, file: /data/db/000273.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 4641316, smallest seqno: 4616125
+12-31T03:05:22.655776+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 12, job_id: 5, reason: Write Buffer Full
+[2026-12-31T03:05:22.722966+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000286.sst, file size: 9504874, job_id: 5, reason: flush, status: OK
+[2026-12-31T03:05:22.724561+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 12, job_id: 5, file: /data/db/000286.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 4753543, smallest seqno: 4700867
+[2026-12-31T03:05:40.046791+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 11, job_id: 6, reason: Write Buffer Full
+[2026-12-31T03:05:40.113932+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000288.sst, file size: 10743821, job_id: 6, reason: flush, status: OK
+[2026-12-31T03:05:40.117049+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 11, job_id: 6, file: /data/db/000288.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 4806218, smallest seqno: 4765432
+[2026-12-31T03:05:52.665958+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 12, job_id: 7, reason: Write Buffer Full
+[2026-12-31T03:05:52.729784+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000290.sst, file size: 12973011, job_id: 7, reason: flush, status: OK
+[2026-12-31T03:05:52.733611+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 12, job_id: 7, file: /data/db/000290.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 4858891, smallest seqno: 4806222
+9:03.449994+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 11, job_id: 54, reason: Write Buffer Full
+[2026-12-31T03:09:03.490327+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000403.sst, file size: 13274054, job_id: 54, reason: flush, status: OK
+[2026-12-31T03:09:03.490909+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 11, job_id: 54, file: /data/db/000403.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 7044619, smallest seqno: 6991943
+[2026-12-31T03:09:07.886908+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 12, job_id: 55, reason: Write Buffer Full
+[2026-12-31T03:09:07.938296+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000405.sst, file size: 13228375, job_id: 55, reason: flush, status: OK
+[2026-12-31T03:09:07.940321+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 12, job_id: 55, file: /data/db/000405.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 7097291, smallest seqno: 7044626
+[2026-12-31T03:09:12.335526+00:00][I][event_listener.cc:133] [event_listener/flush_begin] column family: metadata, thread_id: 11, job_id: 56, reason: Write Buffer Full
+[2026-12-31T03:09:12.391024+00:00][I][event_listener.cc:187] [event_listener/table_file_created] column family: metadata, file path: /data/db/000407.sst, file size: 13228330, job_id: 56, reason: flush, status: OK
+[2026-12-31T03:09:12.392982+00:00][I][event_listener.cc:141] [event_listener/flush_completed] column family: metadata, thread_id: 11, job_id: 56, file: /data/db/000407.sst, reason: Write Buffer Full, is_write_slowdown: no, is_write_stall: no, largest seqno: 7149965, smallest seqno: 7097298

@@ -1,0 +1,1 @@
+/usr/bin/env GOMEMLIMIT=298MiB pebble-resp -addr=127.0.0.1:47483 -dir=/data -fsync=always -memtable-mb=64 -cache-mb=139 -block-kb=4 -bloom-bits=10

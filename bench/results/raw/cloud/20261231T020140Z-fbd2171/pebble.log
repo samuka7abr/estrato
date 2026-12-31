@@ -1,0 +1,29 @@
+2026/12/31 03:09:17 pebble-resp: listening on 127.0.0.1:51885
+2026/12/31 03:09:18 pebble-resp: listening on 127.0.0.1:33751
+2026/12/31 03:09:19 pebble-resp: listening on 127.0.0.1:57471
+2026/12/31 03:09:20 pebble-resp: listening on 127.0.0.1:35921
+2026/12/31 03:09:44 pebble-resp: listening on 127.0.0.1:43221
+21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60692: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60522: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60540: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60518: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60530: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60652: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60684: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60642: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60668: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60636: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60666: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60630: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60732: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60744: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60730: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60718: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60742: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60628: read: connection reset by peer
+2026/12/31 03:21:54 connection: read tcp 127.0.0.1:45893->127.0.0.1:60702: read: connection reset by peer
+2026/12/31 03:21:55 pebble-resp: listening on 127.0.0.1:52661
+2026/12/31 03:22:41 pebble-resp: listening on 127.0.0.1:47483
+2026/12/31 03:23:27 pebble-resp: listening on 127.0.0.1:52809
+2026/12/31 03:24:14 pebble-resp: listening on 127.0.0.1:59917
+2026/12/31 03:25:00 pebble-resp: listening on 127.0.0.1:51263

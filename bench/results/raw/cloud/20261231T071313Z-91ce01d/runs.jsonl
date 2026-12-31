@@ -1,0 +1,20 @@
+{"db": "estrato", "scenario": "load-1-connection", "run": 1, "rate": 0, "file": "estrato-load-1-connection-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "load-1-connection", "run": 2, "rate": 0, "file": "estrato-load-1-connection-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "load-1-connection", "run": 3, "rate": 0, "file": "estrato-load-1-connection-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "load", "run": 1, "rate": 0, "file": "estrato-load-run1", "died": null, "extra": {"data_bytes": 540944822}}
+{"db": "estrato", "scenario": "load", "run": 2, "rate": 0, "file": "estrato-load-run2", "died": null, "extra": {"data_bytes": 831052635}}
+{"db": "estrato", "scenario": "load", "run": 3, "rate": 0, "file": "estrato-load-run3", "died": null, "extra": {"data_bytes": 540944854}}
+{"db": "estrato", "scenario": "absent-uniform-max", "run": 1, "rate": 0, "file": "estrato-absent-uniform-max-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "memtier", "run": 1, "rate": 0, "file": null, "died": null, "extra": {"ops": 314607.63, "misses": 314607.63, "hits": 0.0}}
+{"db": "estrato", "scenario": "memtier", "run": 2, "rate": 0, "file": null, "died": null, "extra": {"ops": 315305.32, "misses": 315305.32, "hits": 0.0}}
+{"db": "estrato", "scenario": "memtier", "run": 3, "rate": 0, "file": null, "died": null, "extra": {"ops": 301974.32, "misses": 301974.32, "hits": 0.0}}
+{"db": "pebble", "scenario": "load-1-connection", "run": 1, "rate": 0, "file": "pebble-load-1-connection-run1", "died": null, "extra": {}}
+{"db": "pebble", "scenario": "load-1-connection", "run": 2, "rate": 0, "file": "pebble-load-1-connection-run2", "died": null, "extra": {}}
+{"db": "pebble", "scenario": "load-1-connection", "run": 3, "rate": 0, "file": "pebble-load-1-connection-run3", "died": null, "extra": {}}
+{"db": "pebble", "scenario": "load", "run": 1, "rate": 0, "file": "pebble-load-run1", "died": null, "extra": {"data_bytes": 638370920}}
+{"db": "pebble", "scenario": "load", "run": 2, "rate": 0, "file": "pebble-load-run2", "died": null, "extra": {"data_bytes": 638376748}}
+{"db": "pebble", "scenario": "load", "run": 3, "rate": 0, "file": "pebble-load-run3", "died": null, "extra": {"data_bytes": 638376355}}
+{"db": "pebble", "scenario": "absent-uniform-max", "run": 1, "rate": 0, "file": "pebble-absent-uniform-max-run1", "died": null, "extra": {}}
+{"db": "pebble", "scenario": "memtier", "run": 1, "rate": 0, "file": null, "died": null, "extra": {"ops": 33982.95, "misses": 33982.95, "hits": 0.0}}
+{"db": "pebble", "scenario": "memtier", "run": 2, "rate": 0, "file": null, "died": null, "extra": {"ops": 33817.27, "misses": 33817.27, "hits": 0.0}}
+{"db": "pebble", "scenario": "memtier", "run": 3, "rate": 0, "file": null, "died": null, "extra": {"ops": 33964.45, "misses": 33964.45, "hits": 0.0}}
