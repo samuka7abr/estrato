@@ -29,7 +29,8 @@ CLAIMS = {
     "pebble": ("Pebble", "An LSM tree in Go behind the thin RESP server of this repository, under "
                "the same limits. The difference mixes language, algorithm and maturity: the claim "
                "is that estrato spends more or less on this load, never that Rust is some times "
-               "better than Go."),
+               "better than Go. Pebble's Get does not use the bloom filters of its last level, "
+               "so an absent key costs it a block read and the `absent` rows favour estrato."),
 }
 
 
