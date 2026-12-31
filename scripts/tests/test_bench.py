@@ -23,16 +23,27 @@ def existing_key(index):
 
 
 class MemtierKeys(unittest.TestCase):
-    def test_never_name_a_key_of_the_dataset(self):
+    def named(self, keys):
+        """The lowest, a middle and the highest key memtier reads."""
+        prefix, low, high = bench.memtier_keys(keys)
         # memtier appends the number with no padding.
-        for number in (1, 10, 1_000_000, 10_000_000):
-            key = bench.MEMTIER_KEY_PREFIX + str(number)
-            self.assertFalse(key.removeprefix("key:").isdigit(), key)
+        return [prefix + str(number) for number in (low, (low + high) // 2, high)]
+
+    def test_never_name_a_key_of_the_dataset(self):
+        for keys in (10, 10_000, 2_000_000, 10_000_000):
+            for key in self.named(keys):
+                self.assertNotEqual(len(key), len(existing_key(0)), key)
 
     def test_fall_inside_the_key_range_of_a_table(self):
         # Otherwise a table rules them out by its range and no filter is read.
-        key = bench.MEMTIER_KEY_PREFIX + "123"
-        self.assertTrue(existing_key(0) < key < existing_key(9_999))
+        for key in self.named(10_000):
+            self.assertTrue(existing_key(0) < key < existing_key(9_999), key)
+
+    def test_spread_over_the_dataset_like_the_load_generator(self):
+        # Keys that all sort at one place are answered from one block.
+        low, _, high = self.named(10_000_000)
+        self.assertLess(low, existing_key(1_000_001))
+        self.assertGreater(high, existing_key(9_999_998))
 
 
 class ComparatorCache(unittest.TestCase):

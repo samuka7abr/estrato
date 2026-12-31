@@ -33,10 +33,6 @@ SCENARIOS = "load,a,b,c,absent,memtier,ladder,ramp,soak"
 # A step with a p99 above this ends the ramp.
 RAMP_BROKEN_US = 100_000
 MEMTIER_IMAGE = "redislabs/memtier_benchmark:2.2.0"
-# memtier appends the number with no padding, so a prefix of digits would name
-# keys of the dataset. The colon makes every key absent while it still sorts
-# between two of them, inside the range of the tables.
-MEMTIER_KEY_PREFIX = "key:00000000:"
 # The gate writes through flushes, compactions and filters with small memtables.
 GATE_MEMTABLE_MB = 2
 
@@ -47,6 +43,18 @@ def setting(name, default, quick=None):
         default = quick
     value = os.environ.get(name)
     return default if value in (None, "") else type(default)(value)
+
+
+def memtier_keys(keys):
+    """What memtier reads: its --key-prefix, --key-minimum and --key-maximum.
+
+    A key of the dataset is `key:`, the index in 11 digits and a `0`. memtier
+    appends its number with no padding, so only numbers of one length give keys
+    of one length: 11 digits, one short of a key of the dataset, so never one of
+    them, and sorting just before the key of that index."""
+    digits = len(str(max(1, keys - 1)))
+    low = 10 ** (digits - 1)
+    return "key:" + "0" * (11 - digits), low, max(low, keys - 1)
 
 
 def fail(message):
@@ -249,6 +257,7 @@ class Target:
                              "--duration", b.max_duration)
             threads = max(1, min(len(b.load_cpus) or os.cpu_count(), b.connections))
             cpus = ["--cpuset-cpus", ",".join(map(str, b.load_cpus))] if b.load_cpus else []
+            prefix, low, high = memtier_keys(b.keys)
             for run in range(1, b.runs + 1):
                 say(f"{self.db.name} memtier run {run}")
                 out = f"memtier-{self.db.name}-run{run}.json"
@@ -256,8 +265,9 @@ class Target:
                        "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{b.out}:/out:Z",
                        MEMTIER_IMAGE, "-s", "127.0.0.1", "-p", server.port, "--protocol", "redis",
                        "-t", threads, "-c", max(1, b.connections // threads), "--ratio", "0:1",
-                       "--key-prefix", MEMTIER_KEY_PREFIX, "--key-maximum", b.keys,
-                       "--key-pattern", "R:R", "--test-time", b.max_duration, "--hide-histogram",
+                       "--key-prefix", prefix, "--key-minimum", low, "--key-maximum", high,
+                       "--key-pattern", "R:R", "--distinct-client-seed", "--test-time", b.max_duration,
+                       "--hide-histogram",
                        "--json-out-file", f"/out/{out}")
                 if not server.alive():
                     raise Died(f"{server.death()} during memtier")
