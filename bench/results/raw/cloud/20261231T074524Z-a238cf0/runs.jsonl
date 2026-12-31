@@ -1,0 +1,43 @@
+{"db": "estrato", "scenario": "load-1-connection", "run": 1, "rate": 0, "file": "estrato-load-1-connection-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "load-1-connection", "run": 2, "rate": 0, "file": "estrato-load-1-connection-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "load-1-connection", "run": 3, "rate": 0, "file": "estrato-load-1-connection-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "load", "run": 1, "rate": 0, "file": "estrato-load-run1", "died": null, "extra": {"data_bytes": 1081896002}}
+{"db": "estrato", "scenario": "load", "run": 2, "rate": 0, "file": "estrato-load-run2", "died": null, "extra": {"data_bytes": 1081890269}}
+{"db": "estrato", "scenario": "load", "run": 3, "rate": 0, "file": "estrato-load-run3", "died": null, "extra": {"data_bytes": 1081881770}}
+{"db": "estrato", "scenario": "a-zipfian", "run": 1, "rate": 10000, "file": "estrato-a-zipfian-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-zipfian", "run": 2, "rate": 10000, "file": "estrato-a-zipfian-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-zipfian", "run": 3, "rate": 10000, "file": "estrato-a-zipfian-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-zipfian-max", "run": 1, "rate": 0, "file": "estrato-a-zipfian-max-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-zipfian-max", "run": 2, "rate": 0, "file": "estrato-a-zipfian-max-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-zipfian-max", "run": 3, "rate": 0, "file": "estrato-a-zipfian-max-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-uniform", "run": 1, "rate": 10000, "file": "estrato-a-uniform-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-uniform", "run": 2, "rate": 10000, "file": "estrato-a-uniform-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-uniform", "run": 3, "rate": 10000, "file": "estrato-a-uniform-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-uniform-max", "run": 1, "rate": 0, "file": "estrato-a-uniform-max-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-uniform-max", "run": 2, "rate": 0, "file": "estrato-a-uniform-max-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "a-uniform-max", "run": 3, "rate": 0, "file": "estrato-a-uniform-max-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-zipfian", "run": 1, "rate": 10000, "file": "estrato-b-zipfian-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-zipfian", "run": 2, "rate": 10000, "file": "estrato-b-zipfian-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-zipfian", "run": 3, "rate": 10000, "file": "estrato-b-zipfian-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-zipfian-max", "run": 1, "rate": 0, "file": "estrato-b-zipfian-max-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-zipfian-max", "run": 2, "rate": 0, "file": "estrato-b-zipfian-max-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-zipfian-max", "run": 3, "rate": 0, "file": "estrato-b-zipfian-max-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-uniform", "run": 1, "rate": 10000, "file": "estrato-b-uniform-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-uniform", "run": 2, "rate": 10000, "file": "estrato-b-uniform-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-uniform", "run": 3, "rate": 10000, "file": "estrato-b-uniform-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-uniform-max", "run": 1, "rate": 0, "file": "estrato-b-uniform-max-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-uniform-max", "run": 2, "rate": 0, "file": "estrato-b-uniform-max-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "b-uniform-max", "run": 3, "rate": 0, "file": "estrato-b-uniform-max-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-zipfian", "run": 1, "rate": 10000, "file": "estrato-c-zipfian-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-zipfian", "run": 2, "rate": 10000, "file": "estrato-c-zipfian-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-zipfian", "run": 3, "rate": 10000, "file": "estrato-c-zipfian-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-zipfian-max", "run": 1, "rate": 0, "file": "estrato-c-zipfian-max-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-zipfian-max", "run": 2, "rate": 0, "file": "estrato-c-zipfian-max-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-zipfian-max", "run": 3, "rate": 0, "file": "estrato-c-zipfian-max-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-uniform", "run": 1, "rate": 10000, "file": "estrato-c-uniform-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-uniform", "run": 2, "rate": 10000, "file": "estrato-c-uniform-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-uniform", "run": 3, "rate": 10000, "file": "estrato-c-uniform-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-uniform-max", "run": 1, "rate": 0, "file": "estrato-c-uniform-max-run1", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-uniform-max", "run": 2, "rate": 0, "file": "estrato-c-uniform-max-run2", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "c-uniform-max", "run": 3, "rate": 0, "file": "estrato-c-uniform-max-run3", "died": null, "extra": {}}
+{"db": "estrato", "scenario": "soak", "run": 1, "rate": 61352, "file": "estrato-soak-run1", "died": null, "extra": {}}

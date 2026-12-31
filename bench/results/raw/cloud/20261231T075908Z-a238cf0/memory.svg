@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="338" viewBox="0 0 760 338" font-family="sans-serif" font-size="12" fill="#191919">
+<rect width="760" height="338" fill="#ffffff"/>
+<text x="12" y="22" font-size="15" font-weight="bold">Peak anonymous memory at the target rate, MiB</text>
+<rect x="12" y="31" width="10" height="10" rx="2" fill="#00b894"/>
+<text x="27" y="40" fill="#666666">kvrocks</text>
+<rect x="91" y="31" width="10" height="10" rx="2" fill="#f2a600"/>
+<text x="106" y="40" fill="#666666">pebble</text>
+<text x="182" y="69" text-anchor="end">a-zipfian</text>
+<rect x="190" y="56" width="354.6" height="16" rx="3" fill="#00b894"><title>kvrocks: 133.48</title></rect>
+<line x1="543.9" x2="564.5" y1="64" y2="64" stroke="#191919"/>
+<text x="570.5" y="68" font-size="11">133</text>
+<rect x="190" y="74" width="302.0" height="16" rx="3" fill="#f2a600"><title>pebble: 113.68</title></rect>
+<line x1="486.8" x2="496.1" y1="82" y2="82" stroke="#191919"/>
+<text x="502.1" y="86" font-size="11">114</text>
+<text x="182" y="115" text-anchor="end">a-uniform</text>
+<rect x="190" y="102" width="362.3" height="16" rx="3" fill="#00b894"><title>kvrocks: 136.37</title></rect>
+<line x1="547.8" x2="552.5" y1="110" y2="110" stroke="#191919"/>
+<text x="558.5" y="114" font-size="11">136</text>
+<rect x="190" y="120" width="378.1" height="16" rx="3" fill="#f2a600"><title>pebble: 142.30</title></rect>
+<line x1="562.6" x2="568.2" y1="128" y2="128" stroke="#191919"/>
+<text x="574.2" y="132" font-size="11">142</text>
+<text x="182" y="161" text-anchor="end">b-zipfian</text>
+<rect x="190" y="148" width="307.2" height="16" rx="3" fill="#00b894"><title>kvrocks: 115.64</title></rect>
+<line x1="486.3" x2="508.3" y1="156" y2="156" stroke="#191919"/>
+<text x="514.3" y="160" font-size="11">116</text>
+<rect x="190" y="166" width="412.4" height="16" rx="3" fill="#f2a600"><title>pebble: 155.23</title></rect>
+<line x1="601.7" x2="613.0" y1="174" y2="174" stroke="#191919"/>
+<text x="619.0" y="178" font-size="11">155</text>
+<text x="182" y="207" text-anchor="end">b-uniform</text>
+<rect x="190" y="194" width="289.6" height="16" rx="3" fill="#00b894"><title>kvrocks: 109.02</title></rect>
+<line x1="468.4" x2="494.5" y1="202" y2="202" stroke="#191919"/>
+<text x="500.5" y="206" font-size="11">109</text>
+<rect x="190" y="212" width="479.8" height="16" rx="3" fill="#f2a600"><title>pebble: 180.62</title></rect>
+<line x1="661.2" x2="669.8" y1="220" y2="220" stroke="#191919"/>
+<text x="675.8" y="224" font-size="11">181</text>
+<text x="182" y="253" text-anchor="end">c-zipfian</text>
+<rect x="190" y="240" width="314.6" height="16" rx="3" fill="#00b894"><title>kvrocks: 118.43</title></rect>
+<line x1="504.6" x2="504.6" y1="248" y2="248" stroke="#191919"/>
+<text x="510.6" y="252" font-size="11">118</text>
+<rect x="190" y="258" width="484.7" height="16" rx="3" fill="#f2a600"><title>pebble: 182.45</title></rect>
+<line x1="674.6" x2="689.0" y1="266" y2="266" stroke="#191919"/>
+<text x="695.0" y="270" font-size="11">182</text>
+<text x="182" y="299" text-anchor="end">c-uniform</text>
+<rect x="190" y="286" width="314.7" height="16" rx="3" fill="#00b894"><title>kvrocks: 118.45</title></rect>
+<line x1="504.5" x2="504.7" y1="294" y2="294" stroke="#191919"/>
+<text x="510.7" y="298" font-size="11">118</text>
+<rect x="190" y="304" width="497.2" height="16" rx="3" fill="#f2a600"><title>pebble: 187.14</title></rect>
+<line x1="686.8" x2="690.0" y1="312" y2="312" stroke="#191919"/>
+<text x="696.0" y="316" font-size="11">187</text>
+</svg>

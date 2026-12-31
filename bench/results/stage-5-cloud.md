@@ -47,7 +47,7 @@ At the target rate, over the scenarios A, B, C and absent keys:
 
 ## Where to look next
 
-The gap is in uniform reads that miss the block cache. [The read path measurements](stage-4-read-path-cloud.md) already had a cache of 0 as fast as 64 MiB or faster; that is the first thing to try, and it is not proven here.
+The gap is in uniform reads that miss the block cache. [Turning the cache off](stage-5-block-cache-cloud.md) closes part of it and lengthens the p99, so the default stays.
 
 ## Not verified
 
