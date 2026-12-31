@@ -65,6 +65,16 @@ class ComparatorCache(unittest.TestCase):
         metadata = databases.table_metadata(10_000_000, 512, bloom_bits=10)
         self.assertEqual(databases.comparator_cache(64 * MIB, metadata), 64 - 2 * 8 - 30)
 
+    def test_of_estrato_can_be_set_without_changing_theirs(self):
+        all_databases = databases.all_databases("estrato.toml", 10_000_000, 512)
+        all_databases["estrato"].cache_mb = 16
+        args = (1, "always", 256 * MIB, 10, [], 2)
+        self.assertIn("block_cache_mb = 16\n", all_databases["estrato"].files(*args)["estrato.toml"])
+        cache = databases.comparator_cache(
+            256 * MIB, databases.table_metadata(10_000_000, 512, bloom_bits=10))
+        self.assertIn(f"rocksdb.block_cache_size {cache}\n",
+                      all_databases["kvrocks"].files(*args)["kvrocks.conf"])
+
     def test_reaches_both_comparators(self):
         all_databases = databases.all_databases("estrato.toml", 10_000_000, 512)
         args = (1, "always", 256 * MIB, 10, [], 2)
@@ -233,12 +243,13 @@ class Comparisons(unittest.TestCase):
     DATABASES = {"estrato": (10, 900, 200, 80_000), "redis": (8, 300, 5_000, 200_000),
                  "kvrocks": (8, 800, 210, 100_000), "pebble": (20, 1_800, 190, 40_000)}
 
-    def summary(self, databases=DATABASES, saturated=(), died=()):
+    def summary(self, databases=DATABASES, saturated=(), died=(), extra_settings={}):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             settings = {"machine": "cloud", "keys": 1_000_000, "value_size": 512,
                         "connections": 64, "fsync": "always", "rate": 20_000, "memory": "256M",
-                        "redis_memory": "16G", "ladder": [], "server_cpus": [0, 1]}
+                        "redis_memory": "16G", "ladder": [], "server_cpus": [0, 1],
+                        **extra_settings}
             (out / "settings.json").write_text(json.dumps(settings))
             runs = []
             for db, (cpu, p99, anon, maximum) in databases.items():
@@ -292,6 +303,12 @@ class Comparisons(unittest.TestCase):
         self.assertIn("mature engine", self.section(text, "estrato against Kvrocks"))
         pebble = self.section(text, "estrato against Pebble")
         self.assertIn("never that Rust is some times better than Go", pebble)
+
+    def test_the_note_on_the_caches_says_what_estrato_ran_with(self):
+        _, text = self.summary()
+        self.assertIn("estrato has 64 MiB", text)
+        _, text = self.summary(extra_settings={"estrato_cache_mb": 16})
+        self.assertIn("estrato has 16 MiB", text)
 
     def test_a_comparator_that_was_not_run_has_no_section(self):
         _, text = self.summary({"estrato": self.DATABASES["estrato"]})

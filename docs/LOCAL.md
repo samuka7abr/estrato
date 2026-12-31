@@ -46,6 +46,15 @@ systemd-inhibit --what=sleep make bench
 
 Either can be cut by database (`DBS=estrato,pebble`), and `summary.md` is rewritten after each database finishes, so an interrupted run keeps what it has: `make charts DIR=<run>`.
 
+### Optional: a 16 MiB block cache
+
+In the cloud, no block cache cost less CPU on uniform reads and lengthened the p99 ([measured](../bench/results/stage-5-block-cache-cloud.md)). A small one may keep both. It takes two runs of about 40 minutes each, the default first; compare CPU and p99 in the "At the target rate" tables of their `summary.md`:
+
+```sh
+make bench DBS=estrato SCENARIOS=load,a,b,c RUNS=3 WARMUP=60
+make bench DBS=estrato SCENARIOS=load,a,b,c RUNS=3 WARMUP=60 ESTRATO_CACHE_MB=16
+```
+
 ## 3. What to bring back
 
 - The whole run directory, `bench/results/raw/local/<date>-<commit>/`, one per command. It holds `summary.md`, the charts, the raw measurements, the versions and every server's configuration. Commit it on a branch.

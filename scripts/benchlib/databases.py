@@ -91,6 +91,8 @@ class Database:
 class Estrato(Database):
     name = "estrato"
     image = "estrato-bench:local"
+    # In MiB, to try another block cache; -1 follows the memory limit.
+    cache_mb = -1
 
     def __init__(self, config):
         self.config = Path(config)
@@ -107,7 +109,7 @@ class Estrato(Database):
             "data_dir": '"/data"',
             "fsync": f'"{fsync}"',
             "memtable_mb": memtable,
-            "block_cache_mb": cache,
+            "block_cache_mb": cache if self.cache_mb < 0 else self.cache_mb,
             "table_memory_mb": table_budget(limit),
             "bloom_bits_per_key": bloom_bits,
         }.items():
