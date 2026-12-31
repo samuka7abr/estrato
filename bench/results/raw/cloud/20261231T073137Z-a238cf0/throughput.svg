@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="230" viewBox="0 0 760 230" font-family="sans-serif" font-size="12" fill="#191919">
+<rect width="760" height="230" fill="#ffffff"/>
+<text x="12" y="22" font-size="15" font-weight="bold">Maximum throughput, ops/s</text>
+<rect x="12" y="31" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="27" y="40" fill="#666666">estrato</text>
+<text x="182" y="69" text-anchor="end">a-zipfian-max</text>
+<rect x="190" y="56" width="464.5" height="16" rx="3" fill="#2a78d6"><title>estrato: 85,218.85</title></rect>
+<line x1="632.9" x2="690.0" y1="64" y2="64" stroke="#191919"/>
+<text x="696.0" y="68" font-size="11">85.2k</text>
+<text x="182" y="97" text-anchor="end">a-uniform-max</text>
+<rect x="190" y="84" width="263.8" height="16" rx="3" fill="#2a78d6"><title>estrato: 48,406.28</title></rect>
+<line x1="433.4" x2="454.6" y1="92" y2="92" stroke="#191919"/>
+<text x="460.6" y="96" font-size="11">48.4k</text>
+<text x="182" y="125" text-anchor="end">b-zipfian-max</text>
+<rect x="190" y="112" width="396.9" height="16" rx="3" fill="#2a78d6"><title>estrato: 72,826.65</title></rect>
+<line x1="585.0" x2="604.2" y1="120" y2="120" stroke="#191919"/>
+<text x="610.2" y="124" font-size="11">72.8k</text>
+<text x="182" y="153" text-anchor="end">b-uniform-max</text>
+<rect x="190" y="140" width="203.9" height="16" rx="3" fill="#2a78d6"><title>estrato: 37,406.51</title></rect>
+<line x1="369.7" x2="396.3" y1="148" y2="148" stroke="#191919"/>
+<text x="402.3" y="152" font-size="11">37.4k</text>
+<text x="182" y="181" text-anchor="end">c-zipfian-max</text>
+<rect x="190" y="168" width="465.5" height="16" rx="3" fill="#2a78d6"><title>estrato: 85,406.11</title></rect>
+<line x1="647.6" x2="658.8" y1="176" y2="176" stroke="#191919"/>
+<text x="664.8" y="180" font-size="11">85.4k</text>
+<text x="182" y="209" text-anchor="end">c-uniform-max</text>
+<rect x="190" y="196" width="210.8" height="16" rx="3" fill="#2a78d6"><title>estrato: 38,668.74</title></rect>
+<line x1="399.4" x2="403.1" y1="204" y2="204" stroke="#191919"/>
+<text x="409.1" y="208" font-size="11">38.7k</text>
+</svg>

@@ -1,0 +1,51 @@
+{
+ "machine": "cloud",
+ "keys": 2000000,
+ "value_size": 512,
+ "connections": 64,
+ "rate": 10000,
+ "runs": 3,
+ "duration": 15,
+ "max_duration": 10,
+ "warmup": 15,
+ "fsync": "always",
+ "memory": "256M",
+ "redis_memory": "16G",
+ "ladder": [
+  "1G",
+  "512M",
+  "256M",
+  "128M"
+ ],
+ "ramp_steps": 8,
+ "ramp_every": 30,
+ "soak_duration": 180,
+ "m6_keys": 200,
+ "scenarios": [
+  "load",
+  "a",
+  "b",
+  "c",
+  "soak"
+ ],
+ "distributions": [
+  "zipfian",
+  "uniform"
+ ],
+ "databases": [
+  "estrato"
+ ],
+ "server_cpus": [
+  0,
+  1
+ ],
+ "load_cpus": [
+  2,
+  3
+ ],
+ "can_drop_caches": true,
+ "governors": [
+  "unknown"
+ ],
+ "estrato_config": "# Server configuration. Everything that changes a benchmark result is here.\n\nlisten = \"127.0.0.1:6379\"\nmetrics_listen = \"127.0.0.1:9100\"\ndata_dir = \"data\"\n\nmemtable_mb = 32\nblock_cache_mb = 64\ntable_memory_mb = 64         # indexes and filters; the rest comes through the cache\nblock_size_kb = 4\nbloom_bits_per_key = 10      # 0 turns the filter off\nfsync = \"always\"             # or \"interval\"\nfsync_interval_ms = 100\ncompaction_threads = 1\ncompaction_trigger = 4       # tables of similar size that start a compaction\nstall_tables = 12            # writes wait for compaction at this many tables\nmax_connections = 1024\nworker_threads = 0           # 0 = one per core\nread_threads = 16            # most reads waiting for the disk at once\n"
+}
