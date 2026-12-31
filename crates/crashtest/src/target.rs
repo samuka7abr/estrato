@@ -1,7 +1,7 @@
 //! What gets killed, how its acknowledgements reach the journal and how the
 //! store is read back afterwards.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -51,24 +51,44 @@ pub enum Target {
     Server(PathBuf),
 }
 
-/// A live victim. Each message on `acks` is one acknowledged batch of the writer
-/// it names, in order per writer.
+/// A live victim. Its writers report on `acks`, each in its own order.
 #[derive(Debug)]
 pub struct Victim {
     child: Child,
     acks: Receiver<Ack>,
 }
 
-/// The writer of an acknowledged batch, or why a writer gave up.
-type Ack = anyhow::Result<u32>;
+/// What a writer reports.
+#[derive(Debug)]
+enum Ack {
+    /// One acknowledged batch of this writer.
+    Written(u32),
+    /// The store refused a write.
+    Refused(anyhow::Error),
+    /// The connection to the server failed, which only the kill may cause.
+    Lost(anyhow::Error),
+}
+
+impl Ack {
+    /// The writer of a batch, from a victim that nobody has killed yet.
+    fn alive(self) -> anyhow::Result<u32> {
+        match self {
+            Ack::Written(writer) => Ok(writer),
+            Ack::Refused(error) => Err(error),
+            Ack::Lost(error) => Err(error.context("a writer lost the server before the kill")),
+        }
+    }
+}
 
 impl Victim {
     /// The next acknowledgement, waiting for it.
     pub fn ack(&mut self) -> anyhow::Result<u32> {
         match self.acks.recv_timeout(PATIENCE) {
-            Ok(ack) => ack,
+            Ok(ack) => ack.alive(),
             Err(RecvTimeoutError::Timeout) => bail!("no write acknowledged in {PATIENCE:?}"),
             Err(RecvTimeoutError::Disconnected) => {
+                // It may be alive, having only dropped its connections.
+                self.child.kill()?;
                 bail!("the writers stopped by themselves: {}", self.child.wait()?)
             }
         }
@@ -76,15 +96,21 @@ impl Victim {
 
     /// `kill -9`, then everything that was acknowledged before the death.
     pub fn kill(mut self) -> anyhow::Result<Vec<u32>> {
+        // What the writers reported while the victim was surely alive.
+        let mut rest = Vec::new();
+        while let Ok(ack) = self.acks.try_recv() {
+            rest.push(ack.alive()?);
+        }
         self.child.kill()?;
         let status = self.child.wait()?;
         if status.signal() != Some(9) {
             bail!("the process ended by itself before the kill: {status}");
         }
-        let mut rest = Vec::new();
         loop {
             match self.acks.recv_timeout(PATIENCE) {
-                Ok(ack) => rest.push(ack?),
+                Ok(Ack::Written(writer)) => rest.push(writer),
+                Ok(Ack::Refused(error)) => return Err(error),
+                Ok(Ack::Lost(_)) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(rest),
                 Err(RecvTimeoutError::Timeout) => bail!("writers still alive after the kill"),
             }
@@ -126,21 +152,48 @@ impl Target {
         Ok(Victim { child, acks })
     }
 
-    /// Opens the store as it was left and hands out a reader. Returns whether
-    /// recovery shortened a log, which means the kill cut a record in half;
-    /// only seen with the engine target.
+    /// Starts a recovery alone and kills it `after` a moment, as a crash during
+    /// a restart does. Returns whether it was still recovering.
+    pub fn interrupt_recovery(&self, setup: &Setup, after: Duration) -> anyhow::Result<bool> {
+        let (mut child, addr) = match self {
+            Target::Engine => {
+                let child = writer_command(setup)?
+                    .arg("--recover-only")
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .context("starting a recovery")?;
+                (child, None)
+            }
+            Target::Server(binary) => {
+                let (child, addr) = spawn_server(binary, setup)?;
+                (child, Some(addr))
+            }
+        };
+        thread::sleep(after);
+        let listening = addr.is_some_and(|addr| Client::connect(addr).is_ok());
+        child.kill()?;
+        let status = child.wait()?;
+        if status.signal() != Some(9) {
+            bail!("recovery failed: {status}");
+        }
+        // The engine says so on its output once it is open.
+        let mut said = String::new();
+        if let Some(mut pipe) = child.stdout.take() {
+            pipe.read_to_string(&mut said)?;
+        }
+        Ok(!listening && said.is_empty())
+    }
+
+    /// Opens the store as it was left and hands out a reader.
     pub fn read_back(
         &self,
         setup: &Setup,
         check: impl FnOnce(&mut dyn FnMut(&[u8]) -> anyhow::Result<Option<Bytes>>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<()> {
         match self {
             Target::Engine => {
-                let left = log_bytes(&setup.dir)?;
                 let engine = Engine::open(&setup.dir, setup.options()).context("recovery")?;
-                let cut = log_bytes(&setup.dir)? < left;
-                check(&mut |key| Ok(engine.get(key)?))?;
-                Ok(cut)
+                check(&mut |key| Ok(engine.get(key)?))
             }
             Target::Server(binary) => {
                 let (child, addr) = start_server(binary, setup)?;
@@ -150,29 +203,48 @@ impl Target {
                     acks: channel().1,
                 };
                 let mut client = Client::connect(addr)?;
-                check(&mut |key| client.get(key))?;
-                Ok(false)
+                check(&mut |key| client.get(key))
             }
         }
     }
 }
 
-/// Total size of the write-ahead logs in `dir`.
-fn log_bytes(dir: &Path) -> std::io::Result<u64> {
-    if !dir.try_exists()? {
-        return Ok(0);
-    }
-    let mut bytes = 0;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.path().extension().is_some_and(|name| name == "wal") {
-            bytes += entry.metadata()?.len();
-        }
-    }
-    Ok(bytes)
+/// The log being written when a process died, and its length then. Recovery
+/// shortens it if the kill cut a record in half.
+#[derive(Debug, PartialEq)]
+pub struct Log {
+    pub path: PathBuf,
+    pub len: u64,
 }
 
-fn start_writer(setup: &Setup, cycle: u32, journal: Sender<Ack>) -> anyhow::Result<Child> {
+pub fn newest_log(dir: &Path) -> std::io::Result<Option<Log>> {
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    let mut newest: Option<(u64, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let number = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.parse::<u64>().ok());
+        if let Some(number) = number
+            && path.extension().is_some_and(|name| name == "wal")
+            && newest.as_ref().is_none_or(|(highest, _)| number > *highest)
+        {
+            newest = Some((number, path));
+        }
+    }
+    newest
+        .map(|(_, path)| {
+            let len = std::fs::metadata(&path)?.len();
+            Ok(Log { path, len })
+        })
+        .transpose()
+}
+
+/// This executable as a process of its own over the store.
+fn writer_command(setup: &Setup) -> anyhow::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .arg("--dir")
@@ -181,13 +253,19 @@ fn start_writer(setup: &Setup, cycle: u32, journal: Sender<Ack>) -> anyhow::Resu
         .args(["--keys", &setup.workload.keys.to_string()])
         .args(["--max-ops", &setup.workload.max_ops.to_string()])
         .args(["--writers", &setup.writers.to_string()])
-        .args(["--memtable-kb", &setup.memtable_kb.to_string()])
-        .args(["--writer-cycle", &cycle.to_string()])
-        .stdout(Stdio::piped());
+        .args(["--memtable-kb", &setup.memtable_kb.to_string()]);
     if let Some(ms) = setup.fsync_interval_ms {
         command.args(["--fsync-interval-ms", &ms.to_string()]);
     }
-    let mut child = command.spawn().context("starting the writer process")?;
+    Ok(command)
+}
+
+fn start_writer(setup: &Setup, cycle: u32, journal: Sender<Ack>) -> anyhow::Result<Child> {
+    let mut child = writer_command(setup)?
+        .args(["--writer-cycle", &cycle.to_string()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("starting the writer process")?;
     let pipe = child.stdout.take().context("writer without a pipe")?;
     thread::spawn(move || {
         let mut pipe = BufReader::new(pipe);
@@ -197,7 +275,7 @@ fn start_writer(setup: &Setup, cycle: u32, journal: Sender<Ack>) -> anyhow::Resu
             let Ok(writer) = line.trim_end().parse() else {
                 break;
             };
-            if journal.send(Ok(writer)).is_err() {
+            if journal.send(Ack::Written(writer)).is_err() {
                 break;
             }
             line.clear();
@@ -214,8 +292,12 @@ fn write_to_server(
     writer: u32,
     journal: Sender<Ack>,
 ) {
-    let Ok(mut client) = Client::connect(addr) else {
-        return;
+    let mut client = match Client::connect(addr) {
+        Ok(client) => client,
+        Err(error) => {
+            let _ = journal.send(Ack::Lost(error.into()));
+            return;
+        }
     };
     for index in 0.. {
         let batch: Vec<Op> = workload.batch(cycle, writer, index);
@@ -225,21 +307,24 @@ fn write_to_server(
                 Ok(None) => {}
                 Ok(Some(refusal)) => {
                     let refusal = anyhow!("writer {writer}: write refused: {refusal}");
-                    let _ = journal.send(Err(refusal));
+                    let _ = journal.send(Ack::Refused(refusal));
                     return;
                 }
-                // The connection died with the server.
-                Err(_) => return,
+                // With the server, if it was killed: the parent tells.
+                Err(error) => {
+                    let _ = journal.send(Ack::Lost(error));
+                    return;
+                }
             }
         }
-        if journal.send(Ok(writer)).is_err() {
+        if journal.send(Ack::Written(writer)).is_err() {
             return;
         }
     }
 }
 
-/// Starts the server on free ports and waits until it answers.
-fn start_server(binary: &Path, setup: &Setup) -> anyhow::Result<(Child, SocketAddr)> {
+/// Starts the server on free ports.
+fn spawn_server(binary: &Path, setup: &Setup) -> anyhow::Result<(Child, SocketAddr)> {
     let (listen, metrics) = (free_port()?, free_port()?);
     let mut config = format!(
         "listen = \"{listen}\"\nmetrics_listen = \"{metrics}\"\ndata_dir = {:?}\nmemtable_mb = {}\n",
@@ -251,11 +336,17 @@ fn start_server(binary: &Path, setup: &Setup) -> anyhow::Result<(Child, SocketAd
     }
     let path = setup.dir.join("estrato.toml");
     std::fs::write(&path, config)?;
-    let mut child = Command::new(binary)
+    let child = Command::new(binary)
         .arg("--config")
         .arg(&path)
         .spawn()
         .with_context(|| format!("starting {}", binary.display()))?;
+    Ok((child, listen))
+}
+
+/// Starts the server and waits until it answers.
+fn start_server(binary: &Path, setup: &Setup) -> anyhow::Result<(Child, SocketAddr)> {
+    let (mut child, listen) = spawn_server(binary, setup)?;
     let deadline = Instant::now() + PATIENCE;
     while Client::connect(listen).is_err() {
         if let Some(status) = child.try_wait()? {
@@ -299,5 +390,49 @@ mod tests {
         let (first, second) = (free_port().unwrap(), free_port().unwrap());
         assert!(first.port() < 32_768 && second.port() < 32_768);
         assert_ne!(first, second);
+    }
+
+    /// A victim that stays alive until it is killed, with what its writers sent.
+    fn victim(sent: Vec<Ack>) -> Victim {
+        let (journal, acks) = channel();
+        for ack in sent {
+            journal.send(ack).unwrap();
+        }
+        let child = Command::new("sleep").arg("600").spawn().unwrap();
+        Victim { child, acks }
+    }
+
+    #[test]
+    fn writers_that_give_up_on_a_live_victim_fail_the_run_instead_of_hanging() {
+        let error = victim(Vec::new()).ack().unwrap_err();
+        assert!(
+            error.to_string().contains("stopped by themselves"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_connection_lost_before_the_kill_fails_the_run() {
+        let lost = Ack::Lost(anyhow!("connection reset"));
+        let error = victim(vec![Ack::Written(0), lost]).kill().unwrap_err();
+        assert!(error.to_string().contains("before the kill"), "{error}");
+    }
+
+    #[test]
+    fn the_newest_log_is_the_one_with_the_highest_number() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(newest_log(dir.path()).unwrap(), None);
+        for (name, bytes) in [
+            ("000002.wal", "ab"),
+            ("000010.wal", "a"),
+            ("000011.sst", "abc"),
+        ] {
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        let newest = newest_log(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            (newest.path, newest.len),
+            (dir.path().join("000010.wal"), 1)
+        );
     }
 }
