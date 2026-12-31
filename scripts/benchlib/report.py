@@ -481,8 +481,10 @@ class Report:
         if databases & {"kvrocks", "pebble"}:
             limit = parse_size(s["memory"])
             metadata = table_metadata(s["keys"], s["value_size"], bloom_bits=10)
+            estrato = s.get("estrato_cache_mb", -1)
             lines.append(
-                f"Block cache at {s['memory']}: estrato has {budget(limit)[1]} MiB and holds about "
+                f"Block cache at {s['memory']}: estrato has "
+                f"{budget(limit)[1] if estrato < 0 else estrato} MiB and holds about "
                 f"{outside_cache(limit, metadata)} MiB of index and filter outside it. Kvrocks "
                 f"and Pebble keep those inside the cache and get "
                 f"{comparator_cache(limit, metadata)} MiB.")

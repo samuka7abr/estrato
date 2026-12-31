@@ -385,6 +385,7 @@ class Bench:
         self.warmup = setting("WARMUP", 300, quick=2)
         self.fsync = setting("FSYNC", "always")
         self.memory = setting("MEMORY", "256M")
+        self.estrato_cache_mb = setting("ESTRATO_CACHE_MB", -1)
         self.redis_memory = setting("REDIS_MEMORY", "16G", quick="2G")
         self.ladder = setting("LADDER", "1G,512M,256M,128M").split(",")
         self.ramp_steps = setting("RAMP_STEPS", 8, quick=4)
@@ -444,6 +445,7 @@ def run(args):
     all_databases = databases.all_databases(bench.config, bench.keys, bench.value_size)
     if set(bench.databases) - set(all_databases):
         fail(f"DBS takes {', '.join(all_databases)}")
+    all_databases["estrato"].cache_mb = bench.estrato_cache_mb
     chosen = [all_databases[name] for name in bench.databases]
 
     env = json.loads(subprocess.run([str(ROOT / "scripts/bench-env.sh"), str(bench.work)],
