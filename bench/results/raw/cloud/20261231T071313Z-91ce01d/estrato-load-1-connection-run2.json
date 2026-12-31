@@ -1,0 +1,39 @@
+{
+  "schema_version": 2,
+  "scenario": "load",
+  "distribution": "sequential",
+  "keys": 5000,
+  "value_size": 512,
+  "connections": 1,
+  "target_rate": 0,
+  "warmup_secs": 0,
+  "duration_secs": 1.161443039,
+  "seed": 42,
+  "started_at_unix": 1798701196,
+  "window_start_unix_ms": 1798701196973,
+  "operations": 5000,
+  "errors": 0,
+  "misses": 0,
+  "throughput_ops_s": 4304.989424453385,
+  "latency_us": {
+    "p50": 205,
+    "p99": 499,
+    "p999": 679,
+    "max": 2231
+  },
+  "send_delay_us": null,
+  "generator_busy": 0.060908792508450084,
+  "sample_secs": 1,
+  "timeline": [
+    {
+      "second": 0,
+      "operations": 4319,
+      "p99_us": 499
+    },
+    {
+      "second": 1,
+      "operations": 681,
+      "p99_us": 503
+    }
+  ]
+}

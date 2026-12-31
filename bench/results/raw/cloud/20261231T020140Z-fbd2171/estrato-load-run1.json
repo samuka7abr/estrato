@@ -1,0 +1,149 @@
+{
+  "schema_version": 2,
+  "scenario": "load",
+  "distribution": "sequential",
+  "keys": 2000000,
+  "value_size": 512,
+  "connections": 64,
+  "target_rate": 0,
+  "warmup_secs": 0,
+  "duration_secs": 23.566778689,
+  "seed": 42,
+  "started_at_unix": 1798682512,
+  "window_start_unix_ms": 1798682512752,
+  "operations": 2000000,
+  "errors": 0,
+  "misses": 0,
+  "throughput_ops_s": 84865.22601977493,
+  "latency_us": {
+    "p50": 552,
+    "p99": 3035,
+    "p999": 5675,
+    "max": 10215
+  },
+  "send_delay_us": null,
+  "generator_busy": 0.28305065240749394,
+  "sample_secs": 1,
+  "timeline": [
+    {
+      "second": 0,
+      "operations": 98025,
+      "p99_us": 2623
+    },
+    {
+      "second": 1,
+      "operations": 98490,
+      "p99_us": 2703
+    },
+    {
+      "second": 2,
+      "operations": 92180,
+      "p99_us": 2943
+    },
+    {
+      "second": 3,
+      "operations": 102262,
+      "p99_us": 2287
+    },
+    {
+      "second": 4,
+      "operations": 75356,
+      "p99_us": 3167
+    },
+    {
+      "second": 5,
+      "operations": 107581,
+      "p99_us": 2319
+    },
+    {
+      "second": 6,
+      "operations": 86145,
+      "p99_us": 3119
+    },
+    {
+      "second": 7,
+      "operations": 107799,
+      "p99_us": 2223
+    },
+    {
+      "second": 8,
+      "operations": 74872,
+      "p99_us": 3391
+    },
+    {
+      "second": 9,
+      "operations": 54707,
+      "p99_us": 3935
+    },
+    {
+      "second": 10,
+      "operations": 102607,
+      "p99_us": 2319
+    },
+    {
+      "second": 11,
+      "operations": 87612,
+      "p99_us": 2639
+    },
+    {
+      "second": 12,
+      "operations": 110362,
+      "p99_us": 1959
+    },
+    {
+      "second": 13,
+      "operations": 93004,
+      "p99_us": 2639
+    },
+    {
+      "second": 14,
+      "operations": 96389,
+      "p99_us": 2015
+    },
+    {
+      "second": 15,
+      "operations": 82284,
+      "p99_us": 3199
+    },
+    {
+      "second": 16,
+      "operations": 108486,
+      "p99_us": 2639
+    },
+    {
+      "second": 17,
+      "operations": 66583,
+      "p99_us": 3183
+    },
+    {
+      "second": 18,
+      "operations": 64336,
+      "p99_us": 3903
+    },
+    {
+      "second": 19,
+      "operations": 47633,
+      "p99_us": 2991
+    },
+    {
+      "second": 20,
+      "operations": 40671,
+      "p99_us": 4383
+    },
+    {
+      "second": 21,
+      "operations": 84767,
+      "p99_us": 3503
+    },
+    {
+      "second": 22,
+      "operations": 74370,
+      "p99_us": 3231
+    },
+    {
+      "second": 23,
+      "operations": 43479,
+      "p99_us": 847
+    }
+  ]
+}

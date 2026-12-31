@@ -23,16 +23,27 @@ def existing_key(index):
 
 
 class MemtierKeys(unittest.TestCase):
-    def test_never_name_a_key_of_the_dataset(self):
+    def named(self, keys):
+        """The lowest, a middle and the highest key memtier reads."""
+        prefix, low, high = bench.memtier_keys(keys)
         # memtier appends the number with no padding.
-        for number in (1, 10, 1_000_000, 10_000_000):
-            key = bench.MEMTIER_KEY_PREFIX + str(number)
-            self.assertFalse(key.removeprefix("key:").isdigit(), key)
+        return [prefix + str(number) for number in (low, (low + high) // 2, high)]
+
+    def test_never_name_a_key_of_the_dataset(self):
+        for keys in (10, 10_000, 2_000_000, 10_000_000):
+            for key in self.named(keys):
+                self.assertNotEqual(len(key), len(existing_key(0)), key)
 
     def test_fall_inside_the_key_range_of_a_table(self):
         # Otherwise a table rules them out by its range and no filter is read.
-        key = bench.MEMTIER_KEY_PREFIX + "123"
-        self.assertTrue(existing_key(0) < key < existing_key(9_999))
+        for key in self.named(10_000):
+            self.assertTrue(existing_key(0) < key < existing_key(9_999), key)
+
+    def test_spread_over_the_dataset_like_the_load_generator(self):
+        # Keys that all sort at one place are answered from one block.
+        low, _, high = self.named(10_000_000)
+        self.assertLess(low, existing_key(1_000_001))
+        self.assertGreater(high, existing_key(9_999_998))
 
 
 class ComparatorCache(unittest.TestCase):
@@ -213,6 +224,78 @@ class Targets(unittest.TestCase):
     def test_says_when_a_generator_thread_was_saturated(self):
         records = [{"report": {"errors": 0, "generator_busy": 0.97}, "rate": 100}]
         self.assertEqual(report.generator_notes(records), ["generator 97% busy"])
+
+
+class Comparisons(unittest.TestCase):
+    """M3, M4 and what summary.md says about each comparator."""
+
+    # Per database: CPU per operation, p99, anonymous MiB, maximum ops/s.
+    DATABASES = {"estrato": (10, 900, 200, 80_000), "redis": (8, 300, 5_000, 200_000),
+                 "kvrocks": (8, 800, 210, 100_000), "pebble": (20, 1_800, 190, 40_000)}
+
+    def summary(self, databases=DATABASES, saturated=(), died=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            settings = {"machine": "cloud", "keys": 1_000_000, "value_size": 512,
+                        "connections": 64, "fsync": "always", "rate": 20_000, "memory": "256M",
+                        "redis_memory": "16G", "ladder": [], "server_cpus": [0, 1]}
+            (out / "settings.json").write_text(json.dumps(settings))
+            runs = []
+            for db, (cpu, p99, anon, maximum) in databases.items():
+                for scenario, rate, throughput in (("a-zipfian", 20_000, 20_000),
+                                                   ("a-zipfian-max", 0, maximum)):
+                    if db in saturated and rate:
+                        throughput = rate / 2
+                    name = f"{db}-{scenario}-run1"
+                    (out / f"{name}.json").write_text(json.dumps({
+                        "errors": 0, "operations": 1, "throughput_ops_s": throughput,
+                        "latency_us": {"p50": 1, "p99": p99, "p999": p99, "max": p99}}))
+                    (out / f"{name}.resources.json").write_text(json.dumps({
+                        "cpu_usec_per_op": cpu, "thermal_throttle_events": 0,
+                        "anon_max": anon * MIB, "file_max": 0, "write_bytes": 1, "samples": []}))
+                    runs.append({"db": db, "scenario": scenario, "run": 1, "rate": rate,
+                                 "file": name, "died": None, "extra": {}})
+            for db in died:
+                runs.append({"db": db, "scenario": "a-zipfian", "run": 1, "rate": 0,
+                             "file": None, "died": "out of memory", "extra": {}})
+            (out / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in runs))
+            text = report.Report(out).write().read_text()
+        rows = [line.split("|") for line in text.splitlines() if line.startswith("| M")]
+        return {row[1].strip(): (row[3].strip(), row[4].strip()) for row in rows}, text
+
+    def section(self, text, title):
+        return text.split(f"## {title}\n")[1].split("\n## ")[0]
+
+    def test_cpu_per_operation_against_pebble_and_kvrocks(self):
+        targets, _ = self.summary()
+        self.assertEqual(targets["M3"], ("0.50x (a-zipfian)", "pass"))
+        self.assertEqual(targets["M4"], ("1.25x (a-zipfian)", "pass"))
+
+    def test_more_cpu_than_the_target_allows_fails(self):
+        databases = dict(self.DATABASES, estrato=(21, 900, 200, 80_000))
+        targets, _ = self.summary(databases)
+        self.assertEqual((targets["M3"][1], targets["M4"][1]), ("fail", "fail"))
+
+    def test_a_saturated_or_missing_server_is_not_a_measurement(self):
+        targets, _ = self.summary(saturated=("pebble",))
+        self.assertEqual(targets["M3"][1], "not measured")
+        without = {name: value for name, value in self.DATABASES.items() if name != "kvrocks"}
+        targets, _ = self.summary(without, died=("kvrocks",))
+        self.assertEqual(targets["M4"][1], "not measured")
+
+    def test_each_comparison_says_what_it_allows_to_claim(self):
+        _, text = self.summary()
+        redis = self.section(text, "estrato against Redis")
+        self.assertIn("keeps the whole dataset in RAM", redis)
+        self.assertIn("| a-zipfian | 200 / 5,000 (0.04x) | 10.00 / 8.00 (1.25x) | "
+                      "900 / 300 (3.00x) | 80,000 / 200,000 (0.40x) |", redis)
+        self.assertIn("mature engine", self.section(text, "estrato against Kvrocks"))
+        pebble = self.section(text, "estrato against Pebble")
+        self.assertIn("never that Rust is some times better than Go", pebble)
+
+    def test_a_comparator_that_was_not_run_has_no_section(self):
+        _, text = self.summary({"estrato": self.DATABASES["estrato"]})
+        self.assertNotIn("estrato against", text)
 
 
 if __name__ == "__main__":

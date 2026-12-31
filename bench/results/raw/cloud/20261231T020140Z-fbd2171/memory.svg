@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="664" viewBox="0 0 760 664" font-family="sans-serif" font-size="12" fill="#191919">
+<rect width="760" height="664" fill="#ffffff"/>
+<text x="12" y="22" font-size="15" font-weight="bold">Peak anonymous memory at the target rate, MiB</text>
+<rect x="12" y="31" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="27" y="40" fill="#666666">estrato</text>
+<rect x="91" y="31" width="10" height="10" rx="2" fill="#f47230"/>
+<text x="106" y="40" fill="#666666">redis</text>
+<rect x="156" y="31" width="10" height="10" rx="2" fill="#00b894"/>
+<text x="171" y="40" fill="#666666">kvrocks</text>
+<rect x="235" y="31" width="10" height="10" rx="2" fill="#f2a600"/>
+<text x="250" y="40" fill="#666666">pebble</text>
+<text x="182" y="69" text-anchor="end">a-zipfian</text>
+<rect x="190" y="56" width="48.8" height="16" rx="3" fill="#2a78d6"><title>estrato: 130.80</title></rect>
+<line x1="238.8" x2="238.8" y1="64" y2="64" stroke="#191919"/>
+<text x="244.8" y="68" font-size="11">131</text>
+<rect x="190" y="74" width="499.9" height="16" rx="3" fill="#f47230"><title>redis: 1,338.86</title></rect>
+<line x1="689.9" x2="689.9" y1="82" y2="82" stroke="#191919"/>
+<text x="695.9" y="86" font-size="11">1,339</text>
+<rect x="190" y="92" width="51.6" height="16" rx="3" fill="#00b894"><title>kvrocks: 138.25</title></rect>
+<line x1="241.3" x2="241.6" y1="100" y2="100" stroke="#191919"/>
+<text x="247.6" y="104" font-size="11">138</text>
+<rect x="190" y="110" width="39.6" height="16" rx="3" fill="#f2a600"><title>pebble: 105.95</title></rect>
+<line x1="229.3" x2="230.0" y1="118" y2="118" stroke="#191919"/>
+<text x="236.0" y="122" font-size="11">106</text>
+<text x="182" y="151" text-anchor="end">a-uniform</text>
+<rect x="190" y="138" width="59.0" height="16" rx="3" fill="#2a78d6"><title>estrato: 157.96</title></rect>
+<line x1="248.3" x2="249.1" y1="146" y2="146" stroke="#191919"/>
+<text x="255.1" y="150" font-size="11">158</text>
+<rect x="190" y="156" width="499.9" height="16" rx="3" fill="#f47230"><title>redis: 1,338.88</title></rect>
+<line x1="689.9" x2="690.0" y1="164" y2="164" stroke="#191919"/>
+<text x="696.0" y="168" font-size="11">1,339</text>
+<rect x="190" y="174" width="51.3" height="16" rx="3" fill="#00b894"><title>kvrocks: 137.34</title></rect>
+<line x1="241.0" x2="241.3" y1="182" y2="182" stroke="#191919"/>
+<text x="247.3" y="186" font-size="11">137</text>
+<rect x="190" y="192" width="51.6" height="16" rx="3" fill="#f2a600"><title>pebble: 138.27</title></rect>
+<line x1="241.2" x2="242.3" y1="200" y2="200" stroke="#191919"/>
+<text x="248.3" y="204" font-size="11">138</text>
+<text x="182" y="233" text-anchor="end">b-zipfian</text>
+<rect x="190" y="220" width="60.5" height="16" rx="3" fill="#2a78d6"><title>estrato: 162.16</title></rect>
+<line x1="250.5" x2="250.5" y1="228" y2="228" stroke="#191919"/>
+<text x="256.5" y="232" font-size="11">162</text>
+<rect x="190" y="238" width="499.9" height="16" rx="3" fill="#f47230"><title>redis: 1,338.84</title></rect>
+<line x1="689.9" x2="689.9" y1="246" y2="246" stroke="#191919"/>
+<text x="695.9" y="250" font-size="11">1,339</text>
+<rect x="190" y="256" width="44.4" height="16" rx="3" fill="#00b894"><title>kvrocks: 119.02</title></rect>
+<line x1="232.9" x2="236.0" y1="264" y2="264" stroke="#191919"/>
+<text x="242.0" y="268" font-size="11">119</text>
+<rect x="190" y="274" width="59.9" height="16" rx="3" fill="#f2a600"><title>pebble: 160.41</title></rect>
+<line x1="247.9" x2="250.4" y1="282" y2="282" stroke="#191919"/>
+<text x="256.4" y="286" font-size="11">160</text>
+<text x="182" y="315" text-anchor="end">b-uniform</text>
+<rect x="190" y="302" width="60.7" height="16" rx="3" fill="#2a78d6"><title>estrato: 162.49</title></rect>
+<line x1="250.6" x2="250.7" y1="310" y2="310" stroke="#191919"/>
+<text x="256.7" y="314" font-size="11">162</text>
+<rect x="190" y="320" width="499.9" height="16" rx="3" fill="#f47230"><title>redis: 1,338.84</title></rect>
+<line x1="689.9" x2="689.9" y1="328" y2="328" stroke="#191919"/>
+<text x="695.9" y="332" font-size="11">1,339</text>
+<rect x="190" y="338" width="45.9" height="16" rx="3" fill="#00b894"><title>kvrocks: 123.07</title></rect>
+<line x1="234.4" x2="238.9" y1="346" y2="346" stroke="#191919"/>
+<text x="244.9" y="350" font-size="11">123</text>
+<rect x="190" y="356" width="65.6" height="16" rx="3" fill="#f2a600"><title>pebble: 175.57</title></rect>
+<line x1="255.1" x2="256.2" y1="364" y2="364" stroke="#191919"/>
+<text x="262.2" y="368" font-size="11">176</text>
+<text x="182" y="397" text-anchor="end">c-zipfian</text>
+<rect x="190" y="384" width="63.8" height="16" rx="3" fill="#2a78d6"><title>estrato: 170.82</title></rect>
+<line x1="253.8" x2="253.8" y1="392" y2="392" stroke="#191919"/>
+<text x="259.8" y="396" font-size="11">171</text>
+<rect x="190" y="402" width="499.9" height="16" rx="3" fill="#f47230"><title>redis: 1,338.84</title></rect>
+<line x1="689.9" x2="689.9" y1="410" y2="410" stroke="#191919"/>
+<text x="695.9" y="414" font-size="11">1,339</text>
+<rect x="190" y="420" width="41.5" height="16" rx="3" fill="#00b894"><title>kvrocks: 111.14</title></rect>
+<line x1="231.5" x2="231.5" y1="428" y2="428" stroke="#191919"/>
+<text x="237.5" y="432" font-size="11">111</text>
+<rect x="190" y="438" width="66.5" height="16" rx="3" fill="#f2a600"><title>pebble: 178.07</title></rect>
+<line x1="256.3" x2="257.0" y1="446" y2="446" stroke="#191919"/>
+<text x="263.0" y="450" font-size="11">178</text>
+<text x="182" y="479" text-anchor="end">c-uniform</text>
+<rect x="190" y="466" width="63.8" height="16" rx="3" fill="#2a78d6"><title>estrato: 170.96</title></rect>
+<line x1="253.8" x2="253.8" y1="474" y2="474" stroke="#191919"/>
+<text x="259.8" y="478" font-size="11">171</text>
+<rect x="190" y="484" width="499.9" height="16" rx="3" fill="#f47230"><title>redis: 1,338.85</title></rect>
+<line x1="689.9" x2="689.9" y1="492" y2="492" stroke="#191919"/>
+<text x="695.9" y="496" font-size="11">1,339</text>
+<rect x="190" y="502" width="41.5" height="16" rx="3" fill="#00b894"><title>kvrocks: 111.16</title></rect>
+<line x1="231.5" x2="231.5" y1="510" y2="510" stroke="#191919"/>
+<text x="237.5" y="514" font-size="11">111</text>
+<rect x="190" y="520" width="68.0" height="16" rx="3" fill="#f2a600"><title>pebble: 182.19</title></rect>
+<line x1="257.3" x2="258.3" y1="528" y2="528" stroke="#191919"/>
+<text x="264.3" y="532" font-size="11">182</text>
+<text x="182" y="561" text-anchor="end">absent-uniform</text>
+<rect x="190" y="548" width="64.3" height="16" rx="3" fill="#2a78d6"><title>estrato: 172.15</title></rect>
+<line x1="254.3" x2="254.3" y1="556" y2="556" stroke="#191919"/>
+<text x="260.3" y="560" font-size="11">172</text>
+<rect x="190" y="566" width="499.9" height="16" rx="3" fill="#f47230"><title>redis: 1,338.85</title></rect>
+<line x1="689.9" x2="689.9" y1="574" y2="574" stroke="#191919"/>
+<text x="695.9" y="578" font-size="11">1,339</text>
+<rect x="190" y="584" width="41.5" height="16" rx="3" fill="#00b894"><title>kvrocks: 111.03</title></rect>
+<line x1="231.4" x2="231.5" y1="592" y2="592" stroke="#191919"/>
+<text x="237.5" y="596" font-size="11">111</text>
+<rect x="190" y="602" width="71.4" height="16" rx="3" fill="#f2a600"><title>pebble: 191.34</title></rect>
+<line x1="261.3" x2="261.7" y1="610" y2="610" stroke="#191919"/>
+<text x="267.7" y="614" font-size="11">191</text>
+<text x="182" y="643" text-anchor="end">absent-nobloom</text>
+<rect x="190" y="630" width="46.4" height="16" rx="3" fill="#2a78d6"><title>estrato: 124.29</title></rect>
+<line x1="235.7" x2="236.6" y1="638" y2="638" stroke="#191919"/>
+<text x="242.6" y="642" font-size="11">124</text>
+</svg>

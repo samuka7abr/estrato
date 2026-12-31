@@ -16,6 +16,22 @@ LATE_US = 1_000
 BUSY = 0.9
 # Seconds of each kind that a p99 comparison needs.
 M5_SECONDS = 10
+MIXES = ("a-", "b-", "c-", "absent-")
+# What a comparison with each database allows to be said (docs/REQUIREMENTS.md).
+CLAIMS = {
+    "redis": ("Redis", "Redis, with its AOF, keeps the whole dataset in RAM, under a limit of its "
+              "own, and estrato keeps it on disk. This says how much RAM the design on disk saves "
+              "and what it costs in latency. Using less memory than Redis proves nothing about "
+              "Rust."),
+    "kvrocks": ("Kvrocks", "The Redis protocol over RocksDB, a mature engine with the same design, "
+                "under the same limits. This says how close estrato gets to it. Lower throughput "
+                "than Kvrocks is expected."),
+    "pebble": ("Pebble", "An LSM tree in Go behind the thin RESP server of this repository, under "
+               "the same limits. The difference mixes language, algorithm and maturity: the claim "
+               "is that estrato spends more or less on this load, never that Rust is some times "
+               "better than Go. Pebble's Get does not use the bloom filters of its last level, "
+               "so an absent key costs it a block read and the `absent` rows favour estrato."),
+}
 
 
 def load_records(out):
@@ -35,6 +51,18 @@ def valid(record):
     resources = record.get("resources")
     return ("report" in record and not record["report"]["errors"]
             and not (resources and resources["thermal_throttle_events"]))
+
+
+def held_rate(record):
+    """Whether the server kept up, so that CPU and latency compare."""
+    return valid(record) and throughput(record) >= 0.99 * record["rate"]
+
+
+def against(ours, theirs, digits=0):
+    """`ours / theirs (ratio)` of two medians."""
+    if not (ours and theirs and theirs[0]):
+        return "-"
+    return f"{ours[0]:,.{digits}f} / {theirs[0]:,.{digits}f} ({ours[0] / theirs[0]:.2f}x)"
 
 
 def spread(values):
@@ -171,6 +199,12 @@ class Report:
         if rows:
             self.lines += [f"## {title}", "", *table(head, rows)]
 
+    def at_rate(self):
+        return self.scenarios(lambda s: s.startswith(MIXES) and not s.endswith("-max"))
+
+    def held(self, scenario, db):
+        return [r for r in self.of(scenario).get(db, []) if held_rate(r)]
+
     # Sections
 
     def ingest(self):
@@ -217,10 +251,8 @@ class Report:
 
         head = ["Scenario", "Database", "Runs", "ops/s", "ops/s per core", "CPU µs/op", "p50 µs", "p99 µs",
                 "p99.9 µs", "Max µs", "anon MiB", "file MiB", "Note"]
-        at_rate = self.scenarios(lambda s: s.startswith(("a-", "b-", "c-", "absent-"))
-                                 and not s.endswith("-max"))
-        closed = self.scenarios(lambda s: s.startswith(("a-", "b-", "c-", "absent-"))
-                                and s.endswith("-max"))
+        at_rate = self.at_rate()
+        closed = self.scenarios(lambda s: s.startswith(MIXES) and s.endswith("-max"))
         for title, scenarios in (("At the target rate", at_rate), ("Maximum throughput", closed)):
             rows = []
             for scenario in scenarios:
@@ -319,7 +351,32 @@ class Report:
         self.section("Cross-check with memtier_benchmark (reads of absent keys, closed loop)",
                      ["Database", "loadgen ops/s", "memtier ops/s", "Difference"], rows)
 
-    # Targets of docs/REQUIREMENTS.md that one database can answer alone.
+    def comparisons(self):
+        databases = {db for _, db in self.groups}
+        if "estrato" not in databases:
+            return
+        # The dataset without filters is a diagnosis of estrato and Pebble.
+        scenarios = [s for s in self.at_rate() if s != "absent-nobloom"]
+        for other, (title, claim) in CLAIMS.items():
+            if other not in databases:
+                continue
+            rows = []
+            for scenario in scenarios:
+                pair = ("estrato", other)
+                anon = [metric(self.of(scenario).get(db, []), memory("anon_max")) for db in pair]
+                cost = [metric(self.held(scenario, db), cpu) for db in pair]
+                p99 = [metric(self.held(scenario, db), latency("p99")) for db in pair]
+                top = [metric(self.of(f"{scenario}-max").get(db, []), throughput) for db in pair]
+                rows.append([scenario, against(*anon), against(*cost, 2), against(*p99),
+                             against(*top)])
+            if rows:
+                self.lines += [f"## estrato against {title}", "", claim, "",
+                               f"Each cell is estrato / {title} (ratio). `-` is not measured, or "
+                               "a server that did not hold the target rate.", "",
+                               *table(["Scenario", "anon MiB", "CPU µs/op", "p99 µs",
+                                       "Maximum ops/s"], rows)]
+
+    # Targets of docs/REQUIREMENTS.md.
 
     def estrato(self, scenario):
         return self.of(scenario).get("estrato", [])
@@ -352,6 +409,30 @@ class Report:
         met = peak <= 230 and growth <= 0.05
         return f"peak {peak:,.0f} MiB, growth {growth:+.1%}", "pass" if met else "fail"
 
+    def cpu_target(self, other, met):
+        """CPU per operation against another database, at the same rate and limit."""
+        ratios, left_out = {}, []
+        for scenario in self.at_rate():
+            if scenario == "absent-nobloom":
+                continue
+            ours, theirs = (metric(self.held(scenario, db), cpu) for db in ("estrato", other))
+            if ours and theirs and theirs[0]:
+                ratios[scenario] = ours[0] / theirs[0]
+            else:
+                left_out.append(scenario)
+        if not ratios:
+            return f"no run where estrato and {other} both held the rate", "not measured"
+        measured = ", ".join(f"{ratio:.2f}x ({scenario})" for scenario, ratio in ratios.items())
+        if left_out:
+            measured += f"; not compared: {', '.join(left_out)}"
+        return measured, "pass" if all(map(met, ratios.values())) else "fail"
+
+    def m3(self):
+        return self.cpu_target("pebble", lambda ratio: ratio < 1)
+
+    def m4(self):
+        return self.cpu_target("kvrocks", lambda ratio: ratio <= 1.5)
+
     def m5(self):
         for r in self.estrato("soak"):
             if "report" not in r or not r.get("resources"):
@@ -376,14 +457,19 @@ class Report:
         return f"{ratio:.1f}x", "pass" if ratio >= 5 else "fail"
 
     def targets(self):
-        if not any(db == "estrato" for _, db in self.groups):
+        databases = {db for _, db in self.groups}
+        if "estrato" not in databases:
             return
+        # M3 and M4 are about another database: listed when it is in the run.
+        others = {"M3": "pebble", "M4": "kvrocks"}
         rows = [[name, needs, *check()] for name, needs, check in (
             ("M1", "5 GB in 256 MiB for an hour, no OOM and no error", self.m1),
             ("M2", "anon up to 230 MiB, growth up to 5% from minute 15 to 60", self.m2),
+            ("M3", "less CPU per operation than Pebble, same rate and limit", self.m3),
+            ("M4", "CPU per operation up to 1.5x Kvrocks's, same rate and limit", self.m4),
             ("M5", "p99 with compaction up to 3x the p99 without", self.m5),
             ("M6", "64 connections at least 5x one connection", self.m6),
-        )]
+        ) if name not in others or others[name] in databases]
         self.section("Targets (estrato)", ["Target", "Needs", "Measured", "Result"], rows)
         self.lines += ["M5 compares the median of the p99 of each second of the soak, split by "
                        "whether estrato's compaction thread worked during it.", ""]
@@ -414,6 +500,7 @@ class Report:
                   f"`{s['fsync']}`, target rate {s['rate']:,}/s, memory limit {s['memory']} "
                   f"(Redis: {s['redis_memory']}).")
         self.targets()
+        self.comparisons()
         self.ingest()
         self.mixes()
         self.ladder()

@@ -1,0 +1,7 @@
+-addr=127.0.0.1:59917
+-dir=/data
+-fsync=always
+-memtable-mb=16
+-cache-mb=43
+-block-kb=4
+-bloom-bits=10

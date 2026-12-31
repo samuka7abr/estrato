@@ -6,6 +6,25 @@ A persistent key-value store built from scratch in Rust on an LSM tree, speaking
 
 Rust 1.100 · Tokio · RESP2 · LSM tree · Prometheus · Grafana · GitHub Actions
 
+## Demo
+
+`make run` in one terminal, any Redis client in another:
+
+```console
+127.0.0.1:6379> SET user:42 samuel
+OK
+127.0.0.1:6379> GET user:42
+"samuel"
+127.0.0.1:6379> DEL user:42
+(integer) 1
+127.0.0.1:6379> GET user:42
+(nil)
+```
+
+Scenario B (95% reads) as the memory limit of the container shrinks, about 1.1 GB of data. **Provisional, from a cloud VM** ([method](bench/results/stage-5-cloud.md)):
+
+![Throughput under a memory limit: estrato, Kvrocks and Pebble](bench/results/raw/cloud/20261231T020140Z-fbd2171/memory-ladder.svg)
+
 ## Architecture
 
 Every write goes to the write-ahead log before it reaches the memtable. A read checks the memtables, then the tables from newest to oldest.
@@ -37,11 +56,11 @@ flowchart TB
 - **Group commit:** writes that arrive together share one `fsync`.
 - **Recovery:** a record cut at the end of the log is dropped and every earlier one comes back. Damage with whole records after it refuses to open instead of dropping them.
 - **Bounded memory:** memtables, index, bloom filters, block cache and what a client can hold all have a cap.
-- **Tested with `kill -9`:** CI kills the engine and the server 500 times each, through flushes and compactions, and no acknowledged write is lost. This says nothing about power failure.
+- **Tested with `kill -9`:** CI kills the engine and the server 500 times each, through flushes, compactions and some recoveries, and no acknowledged write is lost. This says nothing about power failure.
 
 ### Status
 
-Stages 1 to 4 are done on a cloud VM; their official numbers wait for the local machine. Stage 5, the comparison, has its suite ready and no results yet.
+All five stages have code and provisional results from a cloud VM. The official numbers wait for the local machine ([how to run them](docs/LOCAL.md)). In the cloud, three targets of the comparison are not met yet: CPU against Pebble with uniform access, CPU against Kvrocks in one scenario, and the p99 during compaction at a high rate.
 
 | Stage | Delivers |
 | --- | --- |
@@ -67,17 +86,27 @@ With 1M keys and no memory limit, so that reads come from the page cache; median
 
 Group commit: 64 connections write 24x as fast as one ([stage 2](bench/results/stage-2-cloud.md)). This cloud disk is mounted `nobarrier`, so `fsync` costs less than on a real one.
 
+### Against Redis, Kvrocks and Pebble
+
+2M keys under 256 MiB at 10,000 ops/s, another cloud VM. Ratios are estrato over the other, across read-heavy, write-heavy and absent-key loads ([stage 5](bench/results/stage-5-cloud.md)):
+
+| Against | Anonymous memory | CPU per operation | Maximum throughput |
+| --- | --- | --- | --- |
+| Redis (data in RAM) | 0.10x to 0.13x | 1.2x to 5.6x | 0.22x to 1.16x |
+| Kvrocks (RocksDB) | 0.95x to 1.55x | 0.72x to 1.58x | 0.74x to 2.91x |
+| Pebble (LSM in Go) | 0.90x to 1.23x | 0.23x to 1.22x | 1.6x to 10x |
+
 ## Run locally
 
 Requires Rust (the version in `rust-toolchain.toml` is installed by `rustup`).
 
 ```sh
 make run                    # Start the server with estrato.toml
-docker compose up --build   # Server under 256 MB, with Prometheus and Grafana
+docker compose up --build   # Server under 256 MB; Grafana on http://localhost:3000
 make bench                  # Compare with Redis, Kvrocks and Pebble (needs Docker)
 ```
 
-`make bench QUICK=1` is the short version. `make help` lists the other commands.
+`make bench QUICK=1` is the short version; [docs/LOCAL.md](docs/LOCAL.md) has the official run. `make help` lists the other commands.
 
 ## Testing and failure recovery
 

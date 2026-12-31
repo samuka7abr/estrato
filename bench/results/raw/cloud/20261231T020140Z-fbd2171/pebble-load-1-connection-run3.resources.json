@@ -1,0 +1,30 @@
+{
+ "source": "cgroup",
+ "cpu_usec": 230493,
+ "cpu_usec_per_op": 115.2465,
+ "anon_max": 4251648,
+ "file_max": 19726336,
+ "memory_peak": 25055232,
+ "write_bytes": 9322496,
+ "thermal_throttle_events": 0,
+ "samples": [
+  {
+   "second": 0,
+   "unix": 1798686559.108947,
+   "compaction_work": null,
+   "anon": 2732032,
+   "file": 18460672,
+   "temperature_c": null,
+   "frequency_mhz": null
+  },
+  {
+   "second": 1,
+   "unix": 1798686559.6181128,
+   "compaction_work": null,
+   "anon": 4251648,
+   "file": 19726336,
+   "temperature_c": null,
+   "frequency_mhz": null
+  }
+ ]
+}

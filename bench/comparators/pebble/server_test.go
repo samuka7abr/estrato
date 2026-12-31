@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -129,5 +130,52 @@ func TestAGetOfAnAbsentKeyUsesTheFilter(t *testing.T) {
 	}
 	if hits := s.db.Metrics().Filter.Hits; hits < 400 {
 		t.Fatalf("the filter ruled out %d of 500 absent keys", hits)
+	}
+}
+
+// What summary.md says about Pebble's reads: its Get skips a table by the
+// filter in the upper levels and not in the last one.
+func TestReadsUseTheBloomFilterAboveTheLastLevel(t *testing.T) {
+	s, err := open(config{dir: t.TempDir(), fsync: "interval", fsyncInterval: time.Second,
+		memtableMB: 4, cacheMB: 8, blockKB: 4, bloomBits: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	for i := 0; i < 2000; i += 2 {
+		if err := s.db.Set([]byte("key:"+strconv.Itoa(100000+i)), []byte("v"), pebble.NoSync); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// Absent keys inside the range of the table, so that only its filter can
+	// rule them out. Returns how many reads it did.
+	ruledOut := func() int64 {
+		before := s.db.Metrics().Filter.Hits
+		for i := 1; i < 2000; i += 2 {
+			_, closer, err := s.db.Get([]byte("key:" + strconv.Itoa(100000+i)))
+			if !errors.Is(err, pebble.ErrNotFound) {
+				t.Fatalf("key %d: %v", i, err)
+			}
+			if closer != nil {
+				_ = closer.Close()
+			}
+		}
+		return s.db.Metrics().Filter.Hits - before
+	}
+	if hits := ruledOut(); hits < 900 {
+		t.Fatalf("the filter ruled out %d of 1000 absent keys", hits)
+	}
+	if err := s.db.Compact(context.Background(), []byte("key:"), []byte("key;"), false); err != nil {
+		t.Fatal(err)
+	}
+	if hits := ruledOut(); hits != 0 {
+		t.Fatalf("the filter of the last level now rules out %d keys: update the claim", hits)
 	}
 }

@@ -1,0 +1,7 @@
+-addr=127.0.0.1:37813
+-dir=/data
+-fsync=always
+-memtable-mb=32
+-cache-mb=70
+-block-kb=4
+-bloom-bits=10

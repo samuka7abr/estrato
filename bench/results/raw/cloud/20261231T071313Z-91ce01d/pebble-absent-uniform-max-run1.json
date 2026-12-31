@@ -1,0 +1,79 @@
+{
+  "schema_version": 2,
+  "scenario": "absent",
+  "distribution": "uniform",
+  "keys": 1000000,
+  "value_size": 512,
+  "connections": 64,
+  "target_rate": 0,
+  "warmup_secs": 0,
+  "duration_secs": 10.002957517,
+  "seed": 42,
+  "started_at_unix": 1798701351,
+  "window_start_unix_ms": 1798701351145,
+  "operations": 328171,
+  "errors": 0,
+  "misses": 328171,
+  "throughput_ops_s": 32807.39715651838,
+  "latency_us": {
+    "p50": 1685,
+    "p99": 5511,
+    "p999": 6619,
+    "max": 11759
+  },
+  "send_delay_us": null,
+  "generator_busy": 0.0958050277962834,
+  "sample_secs": 1,
+  "timeline": [
+    {
+      "second": 0,
+      "operations": 29696,
+      "p99_us": 6175
+    },
+    {
+      "second": 1,
+      "operations": 32673,
+      "p99_us": 5471
+    },
+    {
+      "second": 2,
+      "operations": 34311,
+      "p99_us": 5215
+    },
+    {
+      "second": 3,
+      "operations": 34981,
+      "p99_us": 5119
+    },
+    {
+      "second": 4,
+      "operations": 32978,
+      "p99_us": 5407
+    },
+    {
+      "second": 5,
+      "operations": 33116,
+      "p99_us": 5439
+    },
+    {
+      "second": 6,
+      "operations": 33186,
+      "p99_us": 5439
+    },
+    {
+      "second": 7,
+      "operations": 32888,
+      "p99_us": 5535
+    },
+    {
+      "second": 8,
+      "operations": 32156,
+      "p99_us": 5695
+    },
+    {
+      "second": 9,
+      "operations": 32186,
+      "p99_us": 5663
+    }
+  ]
+}
