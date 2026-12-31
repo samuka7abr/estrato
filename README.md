@@ -1,4 +1,4 @@
-# estrato
+# estrato <img src="https://raw.githubusercontent.com/TheZoq2/ferris/master/rustacean-flat-happy.svg" height="40"/>
 
 A persistent key-value store built from scratch in Rust on an LSM tree, speaking the Redis protocol. The goal: serve about 5 GB of data inside a 256 MB container, under sustained load, without losing an acknowledged write.
 
